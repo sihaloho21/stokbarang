@@ -97,6 +97,7 @@ export function VoiceKasirPanel({
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const cancelledRef = useRef<boolean>(false);
+  const isRequestingMicRef = useRef<boolean>(false);
   const itemsRef = useRef<BarangItem[]>(items);
 
   useEffect(() => {
@@ -249,7 +250,9 @@ export function VoiceKasirPanel({
   }
 
   async function handleStartRecording() {
-    if (disabled || stage === 'recording' || stage === 'processing') return;
+    if (disabled || stage === 'recording' || stage === 'processing' || isRequestingMicRef.current) {
+      return;
+    }
 
     setErrorMsg(null);
     setInfoMsg(null);
@@ -268,6 +271,7 @@ export function VoiceKasirPanel({
       return;
     }
 
+    isRequestingMicRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
@@ -333,6 +337,8 @@ export function VoiceKasirPanel({
       } else {
         setErrorMsg('Tidak dapat mengakses mikrofon. Pastikan mikrofon tersedia.');
       }
+    } finally {
+      isRequestingMicRef.current = false;
     }
   }
 

@@ -233,7 +233,21 @@ export function DashboardView({
 
                   return (
                     <tr key={item.id} className="transition-colors hover:bg-slate-50/80">
-                      <td className="px-5 py-3 font-medium text-slate-900">{item.nama}</td>
+                      <td className="px-5 py-3">
+                        <div className="font-medium text-slate-900">{item.nama}</div>
+                        {item.tags.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {item.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
                         {formatAngka(item.stok)}
                       </td>

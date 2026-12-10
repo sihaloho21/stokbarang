@@ -1,5 +1,5 @@
-import { AlertCircle, Lock, ShieldCheck, X } from 'lucide-react';
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Lock, Plus, ShieldCheck, Tag, X } from 'lucide-react';
+import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BARANG_HARGA_MAX,
   BARANG_KETERANGAN_MAX_LENGTH,
@@ -7,16 +7,21 @@ import {
   BARANG_STOK_MAX,
 } from '../services/inventoryService';
 import {
+  BARANG_TAG_MAX_COUNT,
+  BARANG_TAG_MAX_LENGTH,
   BarangFormErrors,
   BarangFormValues,
   BarangItem,
   formatRupiah,
   hitungSelisihHarga,
+  normalizeBarangTags,
+  normalizeSingleTag,
 } from '../types/inventory';
 
 interface BarangFormModalProps {
   isOpen: boolean;
   editingItem: BarangItem | null;
+  availableTags?: string[];
   isSubmitting?: boolean;
   onClose: () => void;
   onSave: (data: Omit<BarangItem, 'id'>, editingId?: string) => void | Promise<void>;
@@ -31,6 +36,7 @@ function getInitialValues(editingItem: BarangItem | null): BarangFormValues {
       hargaJual: String(editingItem.hargaJual),
       stok: String(editingItem.stok),
       keterangan: editingItem.keterangan,
+      tags: editingItem.tags,
     };
   }
   return {
@@ -39,6 +45,7 @@ function getInitialValues(editingItem: BarangItem | null): BarangFormValues {
     hargaJual: '',
     stok: '',
     keterangan: '',
+    tags: [],
   };
 }
 
@@ -52,18 +59,21 @@ function parseNumericString(raw: string): number | null {
 export function BarangFormModal({
   isOpen,
   editingItem,
+  availableTags = [],
   isSubmitting = false,
   onClose,
   onSave,
   onOpenKoreksiHpp,
 }: BarangFormModalProps) {
   const [values, setValues] = useState<BarangFormValues>(() => getInitialValues(editingItem));
+  const [tagInput, setTagInput] = useState('');
   const [errors, setErrors] = useState<BarangFormErrors>({});
   const namaInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (isOpen) {
       setValues(getInitialValues(editingItem));
+      setTagInput('');
       setErrors({});
       const timer = window.setTimeout(() => {
         namaInputRef.current?.focus();
@@ -82,6 +92,11 @@ export function BarangFormModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  const suggestedTags = useMemo(() => {
+    const selectedSet = new Set(values.tags.map((tag) => tag.toLowerCase()));
+    return availableTags.filter((tag) => !selectedSet.has(tag.toLowerCase()));
+  }, [availableTags, values.tags]);
 
   if (!isOpen) return null;
 
@@ -102,6 +117,75 @@ export function BarangFormModal({
   const previewSelisih = showSelisihPreview
     ? hitungSelisihHarga(parsedJual, parsedModal)
     : null;
+
+  function appendTags(rawText: string, baseTags: string[]): {
+    nextTags: string[];
+    errorMsg?: string;
+  } {
+    const parts = rawText
+      .split(',')
+      .map((part) => normalizeSingleTag(part))
+      .filter(Boolean);
+
+    if (parts.length === 0) {
+      return { nextTags: baseTags };
+    }
+
+    const existingKeys = new Set(baseTags.map((tag) => tag.toLowerCase()));
+    const nextTags = [...baseTags];
+    let hitLimit = false;
+
+    for (const part of parts) {
+      const key = part.toLowerCase();
+      if (existingKeys.has(key)) continue;
+      if (nextTags.length >= BARANG_TAG_MAX_COUNT) {
+        hitLimit = true;
+        break;
+      }
+      existingKeys.add(key);
+      nextTags.push(part);
+    }
+
+    return {
+      nextTags,
+      errorMsg: hitLimit
+        ? `Maksimal ${BARANG_TAG_MAX_COUNT} tag per barang.`
+        : undefined,
+    };
+  }
+
+  function handleAddTagFromInput() {
+    if (!tagInput.trim()) return;
+    const { nextTags, errorMsg } = appendTags(tagInput, values.tags);
+    setValues((prev) => ({ ...prev, tags: nextTags }));
+    setTagInput('');
+    setErrors((prev) => ({ ...prev, tags: errorMsg }));
+  }
+
+  function handleTagInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Enter' || event.key === ',') {
+      event.preventDefault();
+      handleAddTagFromInput();
+    } else if (event.key === 'Backspace' && !tagInput && values.tags.length > 0) {
+      setValues((prev) => ({ ...prev, tags: prev.tags.slice(0, -1) }));
+      setErrors((prev) => ({ ...prev, tags: undefined }));
+    }
+  }
+
+  function handleAddSuggestedTag(tag: string) {
+    const { nextTags, errorMsg } = appendTags(tag, values.tags);
+    setValues((prev) => ({ ...prev, tags: nextTags }));
+    setErrors((prev) => ({ ...prev, tags: errorMsg }));
+  }
+
+  function handleRemoveTag(tagToRemove: string) {
+    const keyToRemove = tagToRemove.toLowerCase();
+    setValues((prev) => ({
+      ...prev,
+      tags: prev.tags.filter((tag) => tag.toLowerCase() !== keyToRemove),
+    }));
+    setErrors((prev) => ({ ...prev, tags: undefined }));
+  }
 
   function validate(current: BarangFormValues): {
     valid: boolean;
@@ -156,6 +240,11 @@ export function BarangFormModal({
       nextErrors.stok = 'Jumlah stok melebihi batas maksimal.';
     }
 
+    const normalizedTags = normalizeBarangTags(current.tags);
+    if (current.tags.length > BARANG_TAG_MAX_COUNT) {
+      nextErrors.tags = `Maksimal ${BARANG_TAG_MAX_COUNT} tag per barang.`;
+    }
+
     if (
       Object.keys(nextErrors).length > 0 ||
       modalNumber === null ||
@@ -174,11 +263,12 @@ export function BarangFormModal({
         hargaJual: jualNumber,
         stok: stokNumber,
         keterangan: current.keterangan.trim(),
+        tags: normalizedTags,
       },
     };
   }
 
-  function handleFieldChange(field: keyof BarangFormValues, nextValue: string) {
+  function handleFieldChange(field: 'nama' | 'hargaModal' | 'hargaJual' | 'stok' | 'keterangan', nextValue: string) {
     setValues((prev) => ({ ...prev, [field]: nextValue }));
     if (field in errors) {
       setErrors((prev) => ({ ...prev, [field]: undefined }));
@@ -188,7 +278,22 @@ export function BarangFormModal({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isSubmitting) return;
-    const result = validate(values);
+
+    let currentValues = values;
+    if (tagInput.trim()) {
+      const merged = appendTags(tagInput, values.tags);
+      if (merged.errorMsg) {
+        setValues((prev) => ({ ...prev, tags: merged.nextTags }));
+        setTagInput('');
+        setErrors((prev) => ({ ...prev, tags: merged.errorMsg }));
+        return;
+      }
+      currentValues = { ...values, tags: merged.nextTags };
+      setValues(currentValues);
+      setTagInput('');
+    }
+
+    const result = validate(currentValues);
     if (!result.valid || !result.parsedData) {
       setErrors(result.nextErrors);
       return;
@@ -205,7 +310,7 @@ export function BarangFormModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
@@ -215,7 +320,7 @@ export function BarangFormModal({
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
               {isEditMode
-                ? 'Perbarui nama, harga jual, atau stok barang. HPP modal dilindungi sistem WAC.'
+                ? 'Perbarui nama, harga jual, stok, atau tag barang. HPP modal dilindungi sistem WAC.'
                 : 'Masukkan detail barang untuk ditambahkan ke daftar stok toko.'}
             </p>
           </div>
@@ -423,6 +528,111 @@ export function BarangFormModal({
           </div>
 
           <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label
+                htmlFor="input-tag-barang"
+                className="flex items-center gap-1.5 text-sm font-medium text-slate-700"
+              >
+                <Tag className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <span>
+                  Tag / Kategori{' '}
+                  <span className="text-xs font-normal text-slate-400">(opsional)</span>
+                </span>
+              </label>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                {values.tags.length}/{BARANG_TAG_MAX_COUNT}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                id="input-tag-barang"
+                type="text"
+                maxLength={BARANG_TAG_MAX_LENGTH}
+                value={tagInput}
+                onChange={(e) => {
+                  setTagInput(e.target.value);
+                  if (errors.tags) {
+                    setErrors((prev) => ({ ...prev, tags: undefined }));
+                  }
+                }}
+                onKeyDown={handleTagInputKeyDown}
+                disabled={values.tags.length >= BARANG_TAG_MAX_COUNT}
+                placeholder={
+                  values.tags.length >= BARANG_TAG_MAX_COUNT
+                    ? 'Batas maksimal 10 tag tercapai'
+                    : 'Contoh: Sembako, Minuman (tekan Enter)'
+                }
+                aria-invalid={Boolean(errors.tags)}
+                aria-describedby={errors.tags ? 'error-tag-barang' : undefined}
+                className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-200 px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+              />
+              <button
+                type="button"
+                onClick={handleAddTagFromInput}
+                disabled={!tagInput.trim() || values.tags.length >= BARANG_TAG_MAX_COUNT}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Tambah</span>
+              </button>
+            </div>
+
+            {errors.tags && (
+              <p
+                id="error-tag-barang"
+                role="alert"
+                className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-red-600"
+              >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{errors.tags}</span>
+              </p>
+            )}
+
+            {values.tags.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {values.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800"
+                  >
+                    <span>{tag}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveTag(tag)}
+                      aria-label={`Hapus tag ${tag}`}
+                      className="inline-flex h-4 w-4 items-center justify-center rounded text-emerald-700 hover:bg-emerald-200/70 hover:text-emerald-900"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {suggestedTags.length > 0 && values.tags.length < BARANG_TAG_MAX_COUNT && (
+              <div className="mt-2.5">
+                <p className="mb-1.5 text-[11px] font-medium text-slate-500">
+                  Pilih dari tag yang sudah ada:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {suggestedTags.slice(0, 12).map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => handleAddSuggestedTag(tag)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800"
+                    >
+                      <Plus className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                      <span>{tag}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div>
             <label
               htmlFor="input-keterangan"
               className="mb-1.5 block text-sm font-medium text-slate-700"
@@ -466,3 +676,4 @@ export function BarangFormModal({
     </div>
   );
 }
+

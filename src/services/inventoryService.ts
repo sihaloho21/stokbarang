@@ -26,6 +26,7 @@ import {
   SLOP_MULTIPLIER,
   SatuanBelanja,
   hitungWac,
+  normalizeBarangTags,
 } from '../types/inventory';
 
 const BARANG_COLLECTION = 'barang';
@@ -102,6 +103,7 @@ export function subscribeBarang(
           hargaJual: typeof data.hargaJual === 'number' ? data.hargaJual : 0,
           stok: typeof data.stok === 'number' ? data.stok : 0,
           keterangan: typeof data.keterangan === 'string' ? data.keterangan : '',
+          tags: normalizeBarangTags(data.tags),
           _createdMs: timestampToMillis(data.createdAt),
         };
       });
@@ -904,6 +906,7 @@ export async function createBarangInDb(
   const id = generateRecordId();
   const path = `${BARANG_COLLECTION}/${id}`;
   const cleanNama = data.nama.trim().slice(0, BARANG_NAMA_MAX_LENGTH);
+  const cleanTags = normalizeBarangTags(data.tags);
   const batch = writeBatch(db);
 
   batch.set(doc(db, BARANG_COLLECTION, id), {
@@ -913,6 +916,7 @@ export async function createBarangInDb(
     hargaJual: data.hargaJual,
     stok: data.stok,
     keterangan: data.keterangan.trim().slice(0, BARANG_KETERANGAN_MAX_LENGTH),
+    tags: cleanTags,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -949,6 +953,7 @@ export async function updateBarangInDb(
     hargaJual: data.hargaJual,
     stok: data.stok,
     keterangan: data.keterangan.trim().slice(0, BARANG_KETERANGAN_MAX_LENGTH),
+    tags: normalizeBarangTags(data.tags),
     updatedAt: serverTimestamp(),
   };
 

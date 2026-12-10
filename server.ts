@@ -434,8 +434,9 @@ function parseTranscriptFallback(
   if (!cleaned) return [];
 
   // Pecah beberapa item jika admin menyebutkan lebih dari satu barang
+  // Wajib diawali angka/kata jumlah atau awalan "se-" agar kata satuan dalam nama produk (mis. "Teh Botol") tidak ikut terpotong
   const unitBoundaryRegex =
-    /((?:bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit)\b)[.,;]?\s*(?:\b(?:dan|sama|lalu|terus|kemudian)\b\s+)?/gi;
+    /((?:\b(?:\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|belas|puluh|lusin|selusin|kodi|sekodi|one|two|three|four|five|six|seven|eight|nine|ten)\s+|\bse)(?:bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit)\b)[.,;]?\s*(?:\b(?:dan|sama|lalu|terus|kemudian)\b\s+)?/gi;
 
   const chunks: string[] = [];
   let lastIndex = 0;

@@ -69,8 +69,10 @@ export function KoreksiHppModal({
   const [alasan, setAlasan] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const itemId = item?.id ?? null;
+
   useEffect(() => {
-    if (!item) return;
+    if (!itemId) return;
     setActiveTab('koreksi');
     setMode('tambah_stok');
     setHargaBaruRaw('');
@@ -78,7 +80,7 @@ export function KoreksiHppModal({
     setSatuan('bungkus');
     setAlasan('');
     setErrorMessage(null);
-  }, [item]);
+  }, [itemId]);
 
   useEffect(() => {
     if (!item) return;

@@ -13,7 +13,7 @@ import {
   Plus,
   Receipt,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BarangFormModal } from './components/BarangFormModal';
 import { BarangTableView } from './components/BarangTableView';
 import { CancelSaleConfirmModal } from './components/CancelSaleConfirmModal';
@@ -52,6 +52,7 @@ import {
   JejakWacItem,
   KoreksiHppMode,
   PenjualanItem,
+  collectAvailableTags,
   formatRupiah,
   getTodayInputDateString,
 } from './types/inventory';
@@ -64,14 +65,35 @@ const PAGE_TITLES: Record<ActivePage, string> = {
 };
 
 function formatAuthError(error: unknown): string {
+  console.error('Google sign-in error:', error);
+  const code =
+    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
   const message = error instanceof Error ? error.message : String(error);
-  if (message.includes('auth/popup-closed-by-user')) {
+  const combined = `${code} ${message}`;
+
+  if (combined.includes('auth/popup-closed-by-user')) {
     return 'Proses masuk dibatalkan sebelum selesai.';
   }
-  if (message.includes('auth/popup-blocked')) {
+  if (combined.includes('auth/cancelled-popup-request')) {
+    return 'Permintaan jendela login dibatalkan. Silakan klik tombol masuk sekali lagi.';
+  }
+  if (combined.includes('auth/popup-blocked')) {
     return 'Jendela login diblokir oleh browser. Izinkan pop-up untuk melanjutkan.';
   }
-  return 'Gagal masuk dengan akun Google. Silakan coba lagi.';
+  if (combined.includes('auth/unauthorized-domain')) {
+    return 'Domain aplikasi ini belum terdaftar di Authorized Domains Firebase Authentication (auth/unauthorized-domain).';
+  }
+  if (combined.includes('auth/operation-not-allowed')) {
+    return 'Login Google belum diaktifkan pada proyek Firebase ini (auth/operation-not-allowed).';
+  }
+  if (combined.includes('auth/network-request-failed')) {
+    return 'Koneksi internet bermasalah saat menghubungi server Google. Periksa jaringan lalu coba lagi.';
+  }
+  return code
+    ? `Gagal masuk dengan akun Google (${code}). Silakan coba lagi.`
+    : 'Gagal masuk dengan akun Google. Silakan coba lagi.';
 }
 
 function formatWriteError(error: unknown): string {
@@ -98,7 +120,8 @@ function formatWriteError(error: unknown): string {
     message.includes('Porsi stok') ||
     message.includes('Mode porsi') ||
     message.includes('wajib diisi') ||
-    message.includes('bilangan bulat')
+    message.includes('bilangan bulat') ||
+    message.includes('tidak ditemukan')
   ) {
     return message;
   }
@@ -160,6 +183,7 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !user) return;
 
+    let isActive = true;
     setDataLoading(true);
     let barangLoaded = false;
     let salesLoaded = false;
@@ -167,60 +191,63 @@ export default function App() {
     let wacLoaded = false;
 
     const markLoaded = () => {
-      if (barangLoaded && salesLoaded && draftsLoaded && wacLoaded) {
+      if (isActive && barangLoaded && salesLoaded && draftsLoaded && wacLoaded) {
         setDataLoading(false);
+      }
+    };
+
+    const handleSubError = (err: Error) => {
+      if (isActive && auth.currentUser) {
+        setFatalDbError(err);
       }
     };
 
     const unsubBarang = subscribeBarang(
       user.uid,
       (nextItems) => {
+        if (!isActive) return;
         setItems(nextItems);
         barangLoaded = true;
         markLoaded();
       },
-      (err) => {
-        setFatalDbError(err);
-      }
+      handleSubError
     );
 
     const unsubSales = subscribePenjualan(
       user.uid,
       (nextSales) => {
+        if (!isActive) return;
         setSales(nextSales);
         salesLoaded = true;
         markLoaded();
       },
-      (err) => {
-        setFatalDbError(err);
-      }
+      handleSubError
     );
 
     const unsubDrafts = subscribeDraftBelanja(
       user.uid,
       (nextDrafts) => {
+        if (!isActive) return;
         setDrafts(nextDrafts);
         draftsLoaded = true;
         markLoaded();
       },
-      (err) => {
-        setFatalDbError(err);
-      }
+      handleSubError
     );
 
     const unsubWac = subscribeJejakWac(
       user.uid,
       (nextLogs) => {
+        if (!isActive) return;
         setWacLogs(nextLogs);
         wacLoaded = true;
         markLoaded();
       },
-      (err) => {
-        setFatalDbError(err);
-      }
+      handleSubError
     );
 
     return () => {
+      isActive = false;
       unsubBarang();
       unsubSales();
       unsubDrafts();
@@ -513,6 +540,8 @@ export default function App() {
       setIsSubmitting(false);
     }
   }
+
+  const availableTags = useMemo(() => collectAvailableTags(items), [items]);
 
   const koreksiHppItem = koreksiHppBarangId
     ? items.find((i) => i.id === koreksiHppBarangId) ?? null
@@ -841,6 +870,7 @@ export default function App() {
       <BarangFormModal
         isOpen={isFormOpen}
         editingItem={editingItem}
+        availableTags={availableTags}
         isSubmitting={isSubmitting}
         onClose={handleCloseFormModal}
         onSave={handleSaveBarang}

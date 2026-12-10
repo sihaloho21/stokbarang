@@ -1,5 +1,5 @@
-import { AlertCircle, Check, Minus, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, Check, Minus, Plus, RotateCcw, Search, Tag, Trash2, X } from 'lucide-react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { PENJUALAN_CATATAN_MAX_LENGTH } from '../services/inventoryService';
 import {
   BarangItem,
@@ -48,13 +48,34 @@ export function KasirView({
   onOpenAddModal,
 }: KasirViewProps) {
   const [productSearch, setProductSearch] = useState<string>('');
+  const [selectedTag, setSelectedTag] = useState<string>('');
   const [selectedQtyMap, setSelectedQtyMap] = useState<Record<string, string>>({});
   const [tanggalInput, setTanggalInput] = useState<string>(() => getTodayInputDateString());
+  const lastAutoTodayRef = useRef<string>(tanggalInput);
   const [catatan, setCatatan] = useState<string>('');
   const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [voiceAppliedNotice, setVoiceAppliedNotice] = useState<string | null>(null);
   const [historyFilter, setHistoryFilter] = useState<'hari-ini' | 'semua'>('hari-ini');
+
+  useEffect(() => {
+    function syncTodayIfUnchanged() {
+      const currentToday = getTodayInputDateString();
+      if (currentToday !== lastAutoTodayRef.current) {
+        setTanggalInput((prev) =>
+          prev === lastAutoTodayRef.current ? currentToday : prev
+        );
+        lastAutoTodayRef.current = currentToday;
+      }
+    }
+
+    window.addEventListener('focus', syncTodayIfUnchanged);
+    document.addEventListener('visibilitychange', syncTodayIfUnchanged);
+    return () => {
+      window.removeEventListener('focus', syncTodayIfUnchanged);
+      document.removeEventListener('visibilitychange', syncTodayIfUnchanged);
+    };
+  }, []);
 
   useEffect(() => {
     if (!voiceAppliedNotice) return;
@@ -90,15 +111,56 @@ export function KasirView({
     return map;
   }, [items]);
 
+  const tagOptions = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    for (const item of items) {
+      const seen = new Set<string>();
+      for (const tag of item.tags) {
+        const key = tag.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(key, { label: tag, count: 1 });
+        }
+      }
+    }
+    return Array.from(map.entries())
+      .map(([key, info]) => ({ key, ...info }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'id-ID'));
+  }, [items]);
+
+  useEffect(() => {
+    if (!selectedTag) return;
+    if (!tagOptions.some((t) => t.key === selectedTag)) {
+      setSelectedTag('');
+    }
+  }, [selectedTag, tagOptions]);
+
   const filteredProducts = useMemo(() => {
     const query = productSearch.trim().toLowerCase();
-    if (!query) return items;
-    return items.filter(
-      (item) =>
+    return items.filter((item) => {
+      if (
+        selectedTag &&
+        !item.tags.some((tag) => tag.toLowerCase() === selectedTag)
+      ) {
+        return false;
+      }
+      if (!query) return true;
+      return (
         item.nama.toLowerCase().includes(query) ||
-        item.keterangan.toLowerCase().includes(query)
-    );
-  }, [items, productSearch]);
+        item.keterangan.toLowerCase().includes(query) ||
+        item.tags.some((tag) => tag.toLowerCase().includes(query))
+      );
+    });
+  }, [items, productSearch, selectedTag]);
+
+  const selectedTagLabel = useMemo(
+    () => (selectedTag ? tagOptions.find((t) => t.key === selectedTag)?.label ?? '' : ''),
+    [selectedTag, tagOptions]
+  );
 
   const selectedEntries = useMemo(() => {
     const list: Array<{
@@ -413,8 +475,8 @@ export function KasirView({
                 type="text"
                 value={productSearch}
                 onChange={(e) => setProductSearch(e.target.value)}
-                placeholder="Cari produk..."
-                aria-label="Cari produk untuk dijual"
+                placeholder="Cari produk atau tag..."
+                aria-label="Cari produk atau tag untuk dijual"
                 className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-white py-2 pr-9 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
               />
               {productSearch && (
@@ -430,6 +492,62 @@ export function KasirView({
             </div>
           )}
         </div>
+
+        {items.length > 0 && tagOptions.length > 0 && (
+          <div
+            aria-label="Filter produk kasir berdasarkan tag"
+            className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-5 py-2.5"
+          >
+            <span className="mr-1 inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+              <Tag className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              <span>Tag:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedTag('')}
+              aria-pressed={!selectedTag}
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                !selectedTag
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>Semua</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  !selectedTag ? 'text-emerald-100' : 'text-slate-400'
+                }`}
+              >
+                {formatAngka(items.length)}
+              </span>
+            </button>
+            {tagOptions.map((tag) => {
+              const isActive = selectedTag === tag.key;
+              return (
+                <button
+                  key={tag.key}
+                  type="button"
+                  onClick={() => setSelectedTag(isActive ? '' : tag.key)}
+                  aria-pressed={isActive}
+                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                    isActive
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800'
+                  }`}
+                >
+                  <span>{tag.label}</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      isActive ? 'text-emerald-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {formatAngka(tag.count)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {items.length > 0 && (
           <VoiceKasirPanel
@@ -466,8 +584,10 @@ export function KasirView({
             <div className="p-5 lg:col-span-8">
               <div className="mb-3 flex items-center justify-between text-xs text-slate-500">
                 <span>
-                  {productSearch.trim()
-                    ? `Menampilkan ${filteredProducts.length} dari ${items.length} produk`
+                  {productSearch.trim() || selectedTagLabel
+                    ? `Menampilkan ${filteredProducts.length} dari ${items.length} produk${
+                        selectedTagLabel ? ` · Tag: ${selectedTagLabel}` : ''
+                      }`
                     : `Pilih dari ${items.length} produk tersedia`}
                 </span>
                 {selectedEntries.length > 0 && (
@@ -485,14 +605,21 @@ export function KasirView({
                 <div className="rounded-lg border border-dashed border-slate-200 px-4 py-10 text-center">
                   <p className="text-sm font-medium text-slate-900">Produk tidak ditemukan</p>
                   <p className="mt-1 text-xs text-slate-500">
-                    Tidak ada produk yang cocok dengan &ldquo;{productSearch.trim()}&rdquo;.
+                    {productSearch.trim() && selectedTagLabel
+                      ? `Tidak ada produk bertag "${selectedTagLabel}" yang cocok dengan "${productSearch.trim()}".`
+                      : selectedTagLabel
+                        ? `Tidak ada produk yang memiliki tag "${selectedTagLabel}".`
+                        : `Tidak ada produk yang cocok dengan "${productSearch.trim()}".`}
                   </p>
                   <button
                     type="button"
-                    onClick={() => setProductSearch('')}
+                    onClick={() => {
+                      setProductSearch('');
+                      setSelectedTag('');
+                    }}
                     className="mt-3 inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    Reset Pencarian
+                    Reset Filter & Pencarian
                   </button>
                 </div>
               ) : (
@@ -528,6 +655,19 @@ export function KasirView({
                               {item.nama}
                             </h3>
                           </div>
+
+                          {item.tags.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {item.tags.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
 
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                             <span className="font-mono font-medium text-slate-800 tabular-nums">

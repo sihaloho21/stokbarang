@@ -8,6 +8,7 @@ import {
   Search,
   ShieldCheck,
   ShoppingCart,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -57,6 +58,8 @@ interface BarangTableViewProps {
   onDeleteDraftBelanja: (draftId: string) => Promise<boolean>;
 }
 
+const UNTAGGED_FILTER = '__untagged__';
+
 export function BarangTableView({
   uid,
   items,
@@ -76,16 +79,86 @@ export function BarangTableView({
   onDeleteDraftBelanja,
 }: BarangTableViewProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedTag, setSelectedTag] = useState<string>('');
   const [isBelanjaModalOpen, setIsBelanjaModalOpen] = useState(false);
   const [isJejakWacOpen, setIsJejakWacOpen] = useState(false);
   const [draftTab, setDraftTab] = useState<'draft' | 'selesai'>('draft');
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
 
+  const tagSummary = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    let untaggedCount = 0;
+
+    for (const item of items) {
+      if (item.tags.length === 0) {
+        untaggedCount += 1;
+        continue;
+      }
+      const seenInItem = new Set<string>();
+      for (const tag of item.tags) {
+        const key = tag.toLowerCase();
+        if (seenInItem.has(key)) continue;
+        seenInItem.add(key);
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(key, { label: tag, count: 1 });
+        }
+      }
+    }
+
+    const tags = Array.from(map.entries())
+      .map(([key, info]) => ({ key, ...info }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'id-ID'));
+
+    return { tags, untaggedCount };
+  }, [items]);
+
+  useEffect(() => {
+    if (!selectedTag) return;
+    if (selectedTag === UNTAGGED_FILTER) {
+      if (tagSummary.untaggedCount === 0) {
+        setSelectedTag('');
+      }
+      return;
+    }
+    const stillExists = tagSummary.tags.some((t) => t.key === selectedTag);
+    if (!stillExists) {
+      setSelectedTag('');
+    }
+  }, [selectedTag, tagSummary]);
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredItems = normalizedQuery
-    ? items.filter((item) => item.nama.toLowerCase().includes(normalizedQuery))
-    : items;
+  const filteredItems = useMemo(() => {
+    return items.filter((item) => {
+      if (selectedTag === UNTAGGED_FILTER && item.tags.length > 0) {
+        return false;
+      }
+      if (
+        selectedTag &&
+        selectedTag !== UNTAGGED_FILTER &&
+        !item.tags.some((tag) => tag.toLowerCase() === selectedTag)
+      ) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      return (
+        item.nama.toLowerCase().includes(normalizedQuery) ||
+        item.keterangan.toLowerCase().includes(normalizedQuery) ||
+        item.tags.some((tag) => tag.toLowerCase().includes(normalizedQuery))
+      );
+    });
+  }, [items, normalizedQuery, selectedTag]);
+
+  const selectedTagLabel = useMemo(() => {
+    if (!selectedTag) return '';
+    if (selectedTag === UNTAGGED_FILTER) return 'Tanpa Tag';
+    return tagSummary.tags.find((t) => t.key === selectedTag)?.label ?? '';
+  }, [selectedTag, tagSummary.tags]);
+
+  const hasActiveFilter = Boolean(normalizedQuery || selectedTag);
 
   // Bersihkan ID terpilih apabila ada barang yang dihapus dari daftar utama
   useEffect(() => {
@@ -309,8 +382,10 @@ export function BarangTableView({
               Daftar Barang
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              {normalizedQuery
-                ? `Menampilkan ${filteredItems.length} dari ${items.length} barang`
+              {hasActiveFilter
+                ? `Menampilkan ${filteredItems.length} dari ${items.length} barang${
+                    selectedTagLabel ? ` · Tag: ${selectedTagLabel}` : ''
+                  }`
                 : `Total ${items.length} jenis barang tersimpan`}
             </p>
           </div>
@@ -334,8 +409,8 @@ export function BarangTableView({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Cari nama barang..."
-                aria-label="Cari berdasarkan nama barang"
+                placeholder="Cari nama atau tag barang..."
+                aria-label="Cari berdasarkan nama atau tag barang"
                 className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-white py-2 pr-9 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
               />
               {searchQuery && (
@@ -351,6 +426,88 @@ export function BarangTableView({
             </div>
           </div>
         </div>
+
+        {items.length > 0 && tagSummary.tags.length > 0 && (
+          <div
+            aria-label="Filter berdasarkan tag barang"
+            className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-5 py-3"
+          >
+            <span className="mr-1 inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+              <Tag className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              <span>Filter Tag:</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setSelectedTag('')}
+              aria-pressed={!selectedTag}
+              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                !selectedTag
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>Semua</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  !selectedTag ? 'text-emerald-100' : 'text-slate-400'
+                }`}
+              >
+                {formatAngka(items.length)}
+              </span>
+            </button>
+
+            {tagSummary.tags.map((tag) => {
+              const isActive = selectedTag === tag.key;
+              return (
+                <button
+                  key={tag.key}
+                  type="button"
+                  onClick={() => setSelectedTag(isActive ? '' : tag.key)}
+                  aria-pressed={isActive}
+                  className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    isActive
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800'
+                  }`}
+                >
+                  <span>{tag.label}</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      isActive ? 'text-emerald-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {formatAngka(tag.count)}
+                  </span>
+                </button>
+              );
+            })}
+
+            {tagSummary.untaggedCount > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedTag(selectedTag === UNTAGGED_FILTER ? '' : UNTAGGED_FILTER)
+                }
+                aria-pressed={selectedTag === UNTAGGED_FILTER}
+                className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  selectedTag === UNTAGGED_FILTER
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <span>Tanpa Tag</span>
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    selectedTag === UNTAGGED_FILTER ? 'text-emerald-100' : 'text-slate-400'
+                  }`}
+                >
+                  {formatAngka(tagSummary.untaggedCount)}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
         {items.length > 0 && (
           <div
@@ -414,15 +571,22 @@ export function BarangTableView({
           <div className="px-6 py-14 text-center">
             <p className="text-sm font-medium text-slate-900">Barang tidak ditemukan</p>
             <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-              Tidak ada barang dengan nama yang cocok dengan &ldquo;{searchQuery.trim()}&rdquo;.
+              {normalizedQuery && selectedTagLabel
+                ? `Tidak ada barang dengan tag "${selectedTagLabel}" yang cocok dengan "${searchQuery.trim()}".`
+                : selectedTagLabel
+                  ? `Tidak ada barang yang memiliki tag "${selectedTagLabel}".`
+                  : `Tidak ada barang yang cocok dengan "${searchQuery.trim()}".`}
             </p>
             <div className="mt-5">
               <button
                 type="button"
-                onClick={() => onSearchChange('')}
+                onClick={() => {
+                  onSearchChange('');
+                  setSelectedTag('');
+                }}
                 className="inline-flex min-h-[40px] items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
               >
-                Reset Pencarian
+                Reset Filter & Pencarian
               </button>
             </div>
           </div>
@@ -500,7 +664,38 @@ export function BarangTableView({
                       <td className="px-3 py-3 font-mono text-xs text-slate-500 tabular-nums">
                         {index + 1}
                       </td>
-                      <td className="px-4 py-3 font-medium text-slate-900">{item.nama}</td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{item.nama}</div>
+                        {item.tags.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {item.tags.map((tag) => {
+                              const tagKey = tag.toLowerCase();
+                              const isTagActive = selectedTag === tagKey;
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedTag(isTagActive ? '' : tagKey)
+                                  }
+                                  title={
+                                    isTagActive
+                                      ? `Hapus filter tag ${tag}`
+                                      : `Filter berdasarkan tag ${tag}`
+                                  }
+                                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                                    isTagActive
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-slate-100 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
+                                  }`}
+                                >
+                                  {tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
                         {formatRupiah(item.hargaModal)}
                       </td>

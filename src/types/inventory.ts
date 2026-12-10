@@ -1,3 +1,44 @@
+export const BARANG_TAG_MAX_COUNT = 10;
+export const BARANG_TAG_MAX_LENGTH = 30;
+
+export function normalizeSingleTag(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().slice(0, BARANG_TAG_MAX_LENGTH);
+}
+
+export function normalizeBarangTags(rawTags: unknown): string[] {
+  if (!Array.isArray(rawTags)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of rawTags) {
+    if (typeof raw !== 'string') continue;
+    const clean = normalizeSingleTag(raw);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= BARANG_TAG_MAX_COUNT) break;
+  }
+
+  return result;
+}
+
+export function collectAvailableTags(items: BarangItem[]): string[] {
+  const map = new Map<string, string>();
+  for (const item of items) {
+    for (const tag of item.tags) {
+      const clean = normalizeSingleTag(tag);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, clean);
+      }
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'id-ID'));
+}
+
 export interface BarangItem {
   id: string;
   nama: string;
@@ -5,6 +46,7 @@ export interface BarangItem {
   hargaJual: number;
   stok: number;
   keterangan: string;
+  tags: string[];
 }
 
 export interface BarangFormValues {
@@ -13,6 +55,7 @@ export interface BarangFormValues {
   hargaJual: string;
   stok: string;
   keterangan: string;
+  tags: string[];
 }
 
 export interface BarangFormErrors {
@@ -20,6 +63,7 @@ export interface BarangFormErrors {
   hargaModal?: string;
   hargaJual?: string;
   stok?: string;
+  tags?: string;
 }
 
 export interface PenjualanItem {

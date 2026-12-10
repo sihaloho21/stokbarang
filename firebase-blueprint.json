@@ -35,6 +35,11 @@
           "description": "Catatan tambahan mengenai barang.",
           "maxLength": 500
         },
+        "tags": {
+          "type": "array",
+          "description": "Daftar tag atau kategori barang untuk pengelompokan dan filter (maksimal 10 tag).",
+          "maxItems": 10
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -119,8 +119,12 @@ export function DraftBelanjaModal({
 
   const isReadOnly = draft?.status === 'selesai';
 
+  const draftId = draft?.id ?? null;
+  const draftStatus = draft?.status ?? null;
+  const draftCatatan = draft?.catatan ?? '';
+
   useEffect(() => {
-    if (!draft) {
+    if (!draftId) {
       setRows([]);
       setCatatan('');
       setInitialCatatan('');
@@ -135,13 +139,13 @@ export function DraftBelanjaModal({
     let cancelled = false;
     setLoadingItems(true);
     setLoadError(null);
-    setCatatan(draft.catatan);
-    setInitialCatatan(draft.catatan);
+    setCatatan(draftCatatan);
+    setInitialCatatan(draftCatatan);
     setConfirmDeleteDraft(false);
     setShowErrors(false);
     setCopyStatus('idle');
 
-    fetchDraftBelanjaItems(uid, draft.id)
+    fetchDraftBelanjaItems(uid, draftId)
       .then((fetched) => {
         if (cancelled) return;
         setRows(
@@ -164,7 +168,7 @@ export function DraftBelanjaModal({
     return () => {
       cancelled = true;
     };
-  }, [draft, uid]);
+  }, [draftId, draftStatus, uid]);
 
   useEffect(() => {
     if (!draft) return;

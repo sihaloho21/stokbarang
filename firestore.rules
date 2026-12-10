@@ -26,6 +26,15 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidTags(tags) {
+      return tags is list &&
+        tags.size() <= 10 &&
+        (
+          tags.size() == 0 ||
+          (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 30)
+        );
+    }
+
     function isValidBarang(data) {
       return data.keys().hasAll([
         'ownerId',
@@ -44,6 +53,7 @@ service cloud.firestore {
         'hargaJual',
         'stok',
         'keterangan',
+        'tags',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -63,6 +73,7 @@ service cloud.firestore {
       data.stok <= 100000000 &&
       data.keterangan is string &&
       data.keterangan.size() <= 500 &&
+      (!('tags' in data) || isValidTags(data.tags)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -298,7 +309,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'hargaJual', 'stok', 'keterangan', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'hargaJual', 'stok', 'keterangan', 'tags', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['stok', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['stok', 'hargaModal', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['hargaModal', 'updatedAt'])
