@@ -1,0 +1,425 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBarang(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'nama',
+        'hargaModal',
+        'hargaJual',
+        'stok',
+        'keterangan',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'nama',
+        'hargaModal',
+        'hargaJual',
+        'stok',
+        'keterangan',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.nama is string &&
+      data.nama.size() >= 1 &&
+      data.nama.size() <= 120 &&
+      (data.hargaModal is int || data.hargaModal is float) &&
+      data.hargaModal >= 0 &&
+      data.hargaModal <= 100000000000 &&
+      (data.hargaJual is int || data.hargaJual is float) &&
+      data.hargaJual >= 0 &&
+      data.hargaJual <= 100000000000 &&
+      data.stok is int &&
+      data.stok >= 0 &&
+      data.stok <= 100000000 &&
+      data.keterangan is string &&
+      data.keterangan.size() <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPenjualan(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'barangId',
+        'namaBarang',
+        'hargaModal',
+        'hargaJual',
+        'jumlah',
+        'totalPenjualan',
+        'totalKeuntungan',
+        'catatan',
+        'tanggal',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'barangId',
+        'namaBarang',
+        'hargaModal',
+        'hargaJual',
+        'jumlah',
+        'totalPenjualan',
+        'totalKeuntungan',
+        'catatan',
+        'tanggal',
+        'createdAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.barangId) &&
+      data.namaBarang is string &&
+      data.namaBarang.size() >= 1 &&
+      data.namaBarang.size() <= 120 &&
+      (data.hargaModal is int || data.hargaModal is float) &&
+      data.hargaModal >= 0 &&
+      data.hargaModal <= 100000000000 &&
+      (data.hargaJual is int || data.hargaJual is float) &&
+      data.hargaJual >= 0 &&
+      data.hargaJual <= 100000000000 &&
+      data.jumlah is int &&
+      data.jumlah >= 1 &&
+      data.jumlah <= 100000000 &&
+      (data.totalPenjualan is int || data.totalPenjualan is float) &&
+      data.totalPenjualan >= 0 &&
+      data.totalPenjualan <= 10000000000000 &&
+      (data.totalKeuntungan is int || data.totalKeuntungan is float) &&
+      data.totalKeuntungan >= -10000000000000 &&
+      data.totalKeuntungan <= 10000000000000 &&
+      data.catatan is string &&
+      data.catatan.size() <= 300 &&
+      data.tanggal is string &&
+      data.tanggal.size() >= 10 &&
+      data.tanggal.size() <= 40 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidDraftBelanja(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'catatan',
+        'status',
+        'itemCount',
+        'totalBungkus',
+        'totalBelanjaModal',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'catatan',
+        'status',
+        'itemCount',
+        'totalBungkus',
+        'totalBelanjaModal',
+        'createdAt',
+        'updatedAt',
+        'approvedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.catatan is string &&
+      data.catatan.size() <= 200 &&
+      data.status in ['draft', 'selesai'] &&
+      data.itemCount is int &&
+      data.itemCount >= 0 &&
+      data.itemCount <= 200 &&
+      data.totalBungkus is int &&
+      data.totalBungkus >= 0 &&
+      data.totalBungkus <= 100000000 &&
+      (data.totalBelanjaModal is int || data.totalBelanjaModal is float) &&
+      data.totalBelanjaModal >= 0 &&
+      data.totalBelanjaModal <= 10000000000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp &&
+      (
+        (data.status == 'draft' && !('approvedAt' in data)) ||
+        (data.status == 'selesai' && ('approvedAt' in data) && data.approvedAt is timestamp)
+      );
+    }
+
+    function isValidDraftBelanjaItem(data, draftId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'draftId',
+        'barangId',
+        'namaBarang',
+        'hargaModal',
+        'qty',
+        'satuan',
+        'totalBungkus',
+        'subtotalModal',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'draftId',
+        'barangId',
+        'namaBarang',
+        'hargaModal',
+        'qty',
+        'satuan',
+        'totalBungkus',
+        'subtotalModal',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.draftId) &&
+      data.draftId == draftId &&
+      isValidId(data.barangId) &&
+      data.namaBarang is string &&
+      data.namaBarang.size() >= 1 &&
+      data.namaBarang.size() <= 120 &&
+      (data.hargaModal is int || data.hargaModal is float) &&
+      data.hargaModal >= 0 &&
+      data.hargaModal <= 100000000000 &&
+      data.qty is int &&
+      data.qty >= 1 &&
+      data.qty <= 1000000 &&
+      data.satuan in ['bungkus', 'slop'] &&
+      data.totalBungkus is int &&
+      (
+        (data.satuan == 'bungkus' && data.totalBungkus == data.qty) ||
+        (data.satuan == 'slop' && data.totalBungkus == data.qty * 10)
+      ) &&
+      (data.subtotalModal is int || data.subtotalModal is float) &&
+      data.subtotalModal >= 0 &&
+      data.subtotalModal <= 10000000000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidJejakWac(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'barangId',
+        'namaBarang',
+        'sumber',
+        'hppSebelumnya',
+        'hppBaru',
+        'hargaBeliBaru',
+        'stokSebelumnya',
+        'qtyMasuk',
+        'stokSesudah',
+        'alasan',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'barangId',
+        'namaBarang',
+        'sumber',
+        'hppSebelumnya',
+        'hppBaru',
+        'hargaBeliBaru',
+        'stokSebelumnya',
+        'qtyMasuk',
+        'stokSesudah',
+        'alasan',
+        'createdAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.barangId) &&
+      data.namaBarang is string &&
+      data.namaBarang.size() >= 1 &&
+      data.namaBarang.size() <= 120 &&
+      data.sumber in ['stok_awal', 'koreksi_resmi', 'belanja_masuk'] &&
+      (data.hppSebelumnya is int || data.hppSebelumnya is float) &&
+      data.hppSebelumnya >= 0 &&
+      data.hppSebelumnya <= 100000000000 &&
+      (data.hppBaru is int || data.hppBaru is float) &&
+      data.hppBaru >= 0 &&
+      data.hppBaru <= 100000000000 &&
+      (data.hargaBeliBaru is int || data.hargaBeliBaru is float) &&
+      data.hargaBeliBaru >= 0 &&
+      data.hargaBeliBaru <= 100000000000 &&
+      data.stokSebelumnya is int &&
+      data.stokSebelumnya >= 0 &&
+      data.stokSebelumnya <= 100000000 &&
+      data.qtyMasuk is int &&
+      data.qtyMasuk >= 0 &&
+      data.qtyMasuk <= 100000000 &&
+      data.stokSesudah is int &&
+      data.stokSesudah >= 0 &&
+      data.stokSesudah <= 100000000 &&
+      data.alasan is string &&
+      data.alasan.size() <= 300 &&
+      data.createdAt is timestamp;
+    }
+
+    match /barang/{barangId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(barangId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(barangId) &&
+        isValidBarang(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(barangId) &&
+        isValidBarang(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'hargaJual', 'stok', 'keterangan', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['stok', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['stok', 'hargaModal', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['hargaModal', 'updatedAt'])
+        );
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(barangId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /penjualan/{penjualanId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(penjualanId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(penjualanId) &&
+        isValidPenjualan(incoming()) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/barang/$(incoming().barangId)) &&
+        get(/databases/$(database)/documents/barang/$(incoming().barangId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(penjualanId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /draftBelanja/{draftId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(draftId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(draftId) &&
+        isValidDraftBelanja(incoming()) &&
+        incoming().status == 'draft' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(draftId) &&
+        isValidDraftBelanja(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        existing().status == 'draft' &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().status == 'draft' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['catatan', 'itemCount', 'totalBungkus', 'totalBelanjaModal', 'updatedAt'])
+          ) ||
+          (
+            incoming().status == 'selesai' &&
+            incoming().approvedAt == request.time &&
+            incoming().itemCount >= 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['catatan', 'status', 'itemCount', 'totalBungkus', 'totalBelanjaModal', 'approvedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(draftId) && existing().ownerId == request.auth.uid;
+
+      match /items/{itemId} {
+        allow get: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(draftId) &&
+          isValidId(itemId) &&
+          existing().ownerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/draftBelanja/$(draftId)) &&
+          get(/databases/$(database)/documents/draftBelanja/$(draftId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(draftId) &&
+          existing().ownerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/draftBelanja/$(draftId)) &&
+          get(/databases/$(database)/documents/draftBelanja/$(draftId)).data.ownerId == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(draftId) &&
+          isValidId(itemId) &&
+          isValidDraftBelanjaItem(incoming(), draftId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/barang/$(incoming().barangId)) &&
+          get(/databases/$(database)/documents/barang/$(incoming().barangId)).data.ownerId == request.auth.uid &&
+          existsAfter(/databases/$(database)/documents/draftBelanja/$(draftId)) &&
+          getAfter(/databases/$(database)/documents/draftBelanja/$(draftId)).data.ownerId == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/draftBelanja/$(draftId)).data.status == 'draft';
+        allow update: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(draftId) &&
+          isValidId(itemId) &&
+          isValidDraftBelanjaItem(incoming(), draftId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().draftId == existing().draftId &&
+          incoming().barangId == existing().barangId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['hargaModal', 'qty', 'satuan', 'totalBungkus', 'subtotalModal', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/draftBelanja/$(draftId)) &&
+          get(/databases/$(database)/documents/draftBelanja/$(draftId)).data.ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/draftBelanja/$(draftId)).data.status == 'draft';
+        allow delete: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(draftId) &&
+          isValidId(itemId) &&
+          existing().ownerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/draftBelanja/$(draftId)) &&
+          get(/databases/$(database)/documents/draftBelanja/$(draftId)).data.ownerId == request.auth.uid &&
+          (
+            get(/databases/$(database)/documents/draftBelanja/$(draftId)).data.status == 'draft' ||
+            !existsAfter(/databases/$(database)/documents/draftBelanja/$(draftId))
+          );
+      }
+    }
+
+    match /jejakWac/{logId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(logId) &&
+        isValidJejakWac(incoming()) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/barang/$(incoming().barangId)) &&
+        getAfter(/databases/$(database)/documents/barang/$(incoming().barangId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

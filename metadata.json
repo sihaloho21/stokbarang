@@ -1,0 +1,6 @@
+{
+  "name": "Stok Barang Toko",
+  "description": "Website sederhana untuk mencatat dan mengelola stok barang toko, harga modal, harga jual, dan selisih harga.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

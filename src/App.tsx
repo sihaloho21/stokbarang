@@ -1,0 +1,895 @@
+import {
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import {
+  AlertCircle,
+  BarChart3,
+  LayoutDashboard,
+  LogOut,
+  Package,
+  Plus,
+  Receipt,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { BarangFormModal } from './components/BarangFormModal';
+import { BarangTableView } from './components/BarangTableView';
+import { CancelSaleConfirmModal } from './components/CancelSaleConfirmModal';
+import { DashboardView } from './components/DashboardView';
+import { DeleteConfirmModal } from './components/DeleteConfirmModal';
+import { KasirView, SaleEntryPayload } from './components/KasirView';
+import { KoreksiHppModal } from './components/KoreksiHppModal';
+import { LaporanView } from './components/LaporanView';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { auth, googleProvider } from './firebase';
+import {
+  approveDraftBelanjaInDb,
+  cancelSaleBatchInDb,
+  clearLegacyDemoData,
+  createBarangInDb,
+  createDraftBelanjaInDb,
+  deleteBarangFromDb,
+  deleteDraftBelanjaInDb,
+  koreksiHppResmiInDb,
+  recordSalesBatchInDb,
+  removeDraftBelanjaItemInDb,
+  subscribeBarang,
+  subscribeDraftBelanja,
+  subscribeJejakWac,
+  subscribePenjualan,
+  updateBarangInDb,
+  updateDraftBelanjaInDb,
+} from './services/inventoryService';
+import {
+  ActivePage,
+  BarangItem,
+  CreateDraftBelanjaItemPayload,
+  DraftBelanja,
+  DraftBelanjaItem,
+  JejakWacItem,
+  KoreksiHppMode,
+  PenjualanItem,
+  formatRupiah,
+  getTodayInputDateString,
+} from './types/inventory';
+
+const PAGE_TITLES: Record<ActivePage, string> = {
+  dashboard: 'Dashboard',
+  'data-barang': 'Data Barang',
+  kasir: 'Kasir',
+  laporan: 'Laporan Keuangan',
+};
+
+function formatAuthError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes('auth/popup-closed-by-user')) {
+    return 'Proses masuk dibatalkan sebelum selesai.';
+  }
+  if (message.includes('auth/popup-blocked')) {
+    return 'Jendela login diblokir oleh browser. Izinkan pop-up untuk melanjutkan.';
+  }
+  return 'Gagal masuk dengan akun Google. Silakan coba lagi.';
+}
+
+function formatWriteError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.toLowerCase().includes('quota exceeded')) {
+    return 'Kuota harian database tercapai. Kuota akan diperbarui besok (tengah malam waktu Pasifik).';
+  }
+  if (
+    message.includes('Stok barang') ||
+    message.includes('sudah dibatalkan') ||
+    message.includes('tidak lagi tersedia') ||
+    message.includes('tidak valid') ||
+    message.includes('Maksimal 200') ||
+    message.includes('Pilih minimal') ||
+    message.includes('Draft daftar belanja') ||
+    message.includes('sudah selesai') ||
+    message.includes('sudah diproses') ||
+    message.includes('tidak ada di Data Barang') ||
+    message.includes('melebihi batas') ||
+    message.includes('Tidak ada barang') ||
+    message.includes('Alasan koreksi') ||
+    message.includes('Harga modal baru') ||
+    message.includes('Jumlah barang masuk') ||
+    message.includes('Porsi stok') ||
+    message.includes('Mode porsi') ||
+    message.includes('wajib diisi') ||
+    message.includes('bilangan bulat')
+  ) {
+    return message;
+  }
+  return 'Gagal menyimpan perubahan ke database. Silakan coba lagi.';
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [activePage, setActivePage] = useState<ActivePage>('dashboard');
+  const [items, setItems] = useState<BarangItem[]>([]);
+  const [sales, setSales] = useState<PenjualanItem[]>([]);
+  const [drafts, setDrafts] = useState<DraftBelanja[]>([]);
+  const [wacLogs, setWacLogs] = useState<JejakWacItem[]>([]);
+  const [dataLoading, setDataLoading] = useState(true);
+  const [fatalDbError, setFatalDbError] = useState<Error | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<BarangItem | null>(null);
+  const [koreksiHppBarangId, setKoreksiHppBarangId] = useState<string | null>(null);
+  const [deletingItem, setDeletingItem] = useState<BarangItem | null>(null);
+  const [cancellingSale, setCancellingSale] = useState<PenjualanItem | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  if (fatalDbError) {
+    throw fatalDbError;
+  }
+
+  // Bersihkan sisa data demo localStorage jika ada
+  useEffect(() => {
+    clearLegacyDemoData();
+  }, []);
+
+  // Pantau status login pengguna
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+      if (!currentUser) {
+        setItems([]);
+        setSales([]);
+        setDrafts([]);
+        setWacLogs([]);
+        setDataLoading(false);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Sinkronisasi realtime dengan Cloud Firestore setelah login
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    setDataLoading(true);
+    let barangLoaded = false;
+    let salesLoaded = false;
+    let draftsLoaded = false;
+    let wacLoaded = false;
+
+    const markLoaded = () => {
+      if (barangLoaded && salesLoaded && draftsLoaded && wacLoaded) {
+        setDataLoading(false);
+      }
+    };
+
+    const unsubBarang = subscribeBarang(
+      user.uid,
+      (nextItems) => {
+        setItems(nextItems);
+        barangLoaded = true;
+        markLoaded();
+      },
+      (err) => {
+        setFatalDbError(err);
+      }
+    );
+
+    const unsubSales = subscribePenjualan(
+      user.uid,
+      (nextSales) => {
+        setSales(nextSales);
+        salesLoaded = true;
+        markLoaded();
+      },
+      (err) => {
+        setFatalDbError(err);
+      }
+    );
+
+    const unsubDrafts = subscribeDraftBelanja(
+      user.uid,
+      (nextDrafts) => {
+        setDrafts(nextDrafts);
+        draftsLoaded = true;
+        markLoaded();
+      },
+      (err) => {
+        setFatalDbError(err);
+      }
+    );
+
+    const unsubWac = subscribeJejakWac(
+      user.uid,
+      (nextLogs) => {
+        setWacLogs(nextLogs);
+        wacLoaded = true;
+        markLoaded();
+      },
+      (err) => {
+        setFatalDbError(err);
+      }
+    );
+
+    return () => {
+      unsubBarang();
+      unsubSales();
+      unsubDrafts();
+      unsubWac();
+    };
+  }, [authReady, user]);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => {
+      setFeedback(null);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function handleGoogleSignIn() {
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      setAuthError(formatAuthError(error));
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await signOut(auth);
+      setActivePage('dashboard');
+      setSearchQuery('');
+      setIsFormOpen(false);
+      setEditingItem(null);
+      setKoreksiHppBarangId(null);
+      setDeletingItem(null);
+      setCancellingSale(null);
+      setFatalDbError(null);
+      setFeedback(null);
+    } catch {
+      setFeedback({ type: 'error', message: 'Gagal keluar dari akun.' });
+    }
+  }
+
+  function handleOpenAddModal() {
+    setEditingItem(null);
+    setIsFormOpen(true);
+  }
+
+  function handleOpenEditModal(item: BarangItem) {
+    setEditingItem(item);
+    setIsFormOpen(true);
+  }
+
+  function handleCloseFormModal() {
+    if (isSubmitting) return;
+    setIsFormOpen(false);
+    setEditingItem(null);
+  }
+
+  async function handleSaveBarang(data: Omit<BarangItem, 'id'>, editingId?: string) {
+    if (!user) return;
+    setIsSubmitting(true);
+    try {
+      if (editingId) {
+        await updateBarangInDb(editingId, data);
+        setFeedback({ type: 'success', message: 'Data barang berhasil diperbarui.' });
+      } else {
+        await createBarangInDb(user.uid, data);
+        setFeedback({ type: 'success', message: 'Barang baru berhasil disimpan.' });
+      }
+      setIsFormOpen(false);
+      setEditingItem(null);
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleConfirmDelete(id: string) {
+    if (!user) return;
+    setIsSubmitting(true);
+    try {
+      await deleteBarangFromDb(id);
+      setDeletingItem(null);
+      setFeedback({ type: 'success', message: 'Barang berhasil dihapus.' });
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  function buildSaleTimestamp(tanggalInput: string): string {
+    const todayStr = getTodayInputDateString();
+    if (!tanggalInput || tanggalInput === todayStr) {
+      return new Date().toISOString();
+    }
+    const parts = tanggalInput.split('-').map(Number);
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+      const [year, month, day] = parts;
+      const customDate = new Date(year, month - 1, day, 12, 0, 0);
+      if (!Number.isNaN(customDate.getTime())) {
+        return customDate.toISOString();
+      }
+    }
+    return new Date().toISOString();
+  }
+
+  async function handleRecordSales(
+    entries: SaleEntryPayload[],
+    catatan: string,
+    tanggalInput: string
+  ): Promise<boolean> {
+    if (!user || entries.length === 0) return false;
+    setIsSubmitting(true);
+    try {
+      const timestamp = buildSaleTimestamp(tanggalInput);
+      const result = await recordSalesBatchInDb(
+        user.uid,
+        items,
+        entries,
+        catatan,
+        timestamp
+      );
+
+      if (result.countJenis === 1 && result.singleNama) {
+        setFeedback({
+          type: 'success',
+          message: `Penjualan ${result.singleNama} (${result.totalUnits} unit) dicatat.`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          message: `${result.countJenis} jenis barang terjual (${result.totalUnits} unit) berhasil dicatat.`,
+        });
+      }
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleConfirmCancelSale(sale: PenjualanItem) {
+    if (!user) return;
+    setIsSubmitting(true);
+    try {
+      await cancelSaleBatchInDb(sale, items);
+      setCancellingSale(null);
+      setFeedback({
+        type: 'success',
+        message: 'Penjualan dibatalkan dan stok dikembalikan.',
+      });
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleCreateDraftBelanja(
+    catatan: string,
+    entries: CreateDraftBelanjaItemPayload[]
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      const result = await createDraftBelanjaInDb(user.uid, catatan, entries);
+      setFeedback({
+        type: 'success',
+        message: `Draft daftar belanja (${result.itemCount} barang, ${result.totalBungkus} bungkus) berhasil disimpan.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleRemoveDraftItem(
+    draftId: string,
+    itemId: string
+  ): Promise<void> {
+    if (!user) return;
+    try {
+      await removeDraftBelanjaItemInDb(draftId, itemId);
+      setFeedback({
+        type: 'success',
+        message: 'Barang dihapus dari daftar belanja dan tidak akan masuk ke stok.',
+      });
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      throw error;
+    }
+  }
+
+  async function handleUpdateDraftBelanja(
+    draftId: string,
+    catatan: string,
+    draftItems: DraftBelanjaItem[]
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await updateDraftBelanjaInDb(draftId, catatan, draftItems);
+      setFeedback({
+        type: 'success',
+        message: 'Perubahan draft daftar belanja berhasil disimpan.',
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleApproveDraftBelanja(
+    draftId: string,
+    catatan: string,
+    draftItems: DraftBelanjaItem[]
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      const result = await approveDraftBelanjaInDb(
+        user.uid,
+        draftId,
+        catatan,
+        draftItems
+      );
+      setFeedback({
+        type: 'success',
+        message: `Stok ${result.itemCount} barang (+${result.totalBungkus} bungkus) & HPP rata-rata (WAC) berhasil diperbarui.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleKoreksiHppResmi(params: {
+    barangId: string;
+    mode: KoreksiHppMode;
+    hargaBeliBaru: number;
+    qtyUnit: number;
+    alasan: string;
+  }): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      const result = await koreksiHppResmiInDb(user.uid, params);
+      setFeedback({
+        type: 'success',
+        message: `Koreksi HPP resmi ${result.namaBarang}: ${formatRupiah(result.hppSebelumnya)} → ${formatRupiah(result.hppBaru)} tersimpan di Jejak WAC.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleDeleteDraftBelanja(draftId: string): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await deleteDraftBelanjaInDb(user.uid, draftId);
+      setFeedback({
+        type: 'success',
+        message: 'Draft daftar belanja berhasil dihapus.',
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  const koreksiHppItem = koreksiHppBarangId
+    ? items.find((i) => i.id === koreksiHppBarangId) ?? null
+    : null;
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
+        <div className="text-center">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white">
+            <Package className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <p className="mt-3 text-sm font-medium text-slate-600">Memuat aplikasi...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4 text-slate-900">
+        <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+              <Package className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-slate-900">
+                Stok Barang Toko
+              </h1>
+              <p className="text-xs text-slate-500">
+                Pencatatan stok, kasir, dan laporan keuangan bulanan
+              </p>
+            </div>
+          </div>
+
+          <p className="mt-6 text-sm leading-relaxed text-slate-600">
+            Masuk dengan akun Google Anda untuk menyimpan seluruh data barang, penjualan kasir,
+            dan riwayat laporan bulanan secara aman di database.
+          </p>
+
+          {authError && (
+            <p
+              role="alert"
+              className="mt-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{authError}</span>
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={authLoading}
+            className="mt-6 flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-700 disabled:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+          >
+            <span>{authLoading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
+          </button>
+
+          <div className="mt-3">
+            <PWAInstallButton fullWidth />
+          </div>
+        </div>
+        <OfflineIndicator />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 md:flex">
+      {/* Sidebar Navigasi Desktop */}
+      <aside className="hidden md:flex md:w-60 md:shrink-0 md:flex-col md:border-r md:border-slate-200 md:bg-white">
+        <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
+            <Package className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <span className="truncate text-base font-bold tracking-tight text-slate-900">
+            Stok Barang
+          </span>
+        </div>
+
+        <nav aria-label="Navigasi utama" className="flex-1 space-y-1 p-3">
+          <button
+            type="button"
+            onClick={() => setActivePage('dashboard')}
+            className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              activePage === 'dashboard'
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <LayoutDashboard
+              className={`h-4 w-4 shrink-0 ${
+                activePage === 'dashboard' ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Dashboard</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePage('data-barang')}
+            className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              activePage === 'data-barang'
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Package
+              className={`h-4 w-4 shrink-0 ${
+                activePage === 'data-barang' ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Data Barang</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePage('kasir')}
+            className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              activePage === 'kasir'
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Receipt
+              className={`h-4 w-4 shrink-0 ${
+                activePage === 'kasir' ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Kasir</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePage('laporan')}
+            className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              activePage === 'laporan'
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <BarChart3
+              className={`h-4 w-4 shrink-0 ${
+                activePage === 'laporan' ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Laporan</span>
+          </button>
+        </nav>
+
+        <div className="space-y-2.5 border-t border-slate-200 px-4 py-4">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-slate-800">
+              {user.displayName || 'Pemilik Toko'}
+            </p>
+            <p className="truncate text-xs text-slate-500">{user.email}</p>
+          </div>
+          <PWAInstallButton fullWidth />
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="flex min-h-[36px] w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-emerald-600"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Keluar</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Konten Utama */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="border-b border-slate-200 bg-white">
+          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white md:hidden">
+                <Package className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <h1 className="truncate text-lg font-semibold tracking-tight text-slate-900">
+                {PAGE_TITLES[activePage]}
+              </h1>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="md:hidden">
+                <PWAInstallButton compact />
+              </div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                aria-label="Keluar akun"
+                className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 text-slate-600 hover:bg-slate-50 md:hidden"
+              >
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenAddModal}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Tambah Barang</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Navigasi Mobile & Tablet */}
+          <nav
+            aria-label="Navigasi seluler"
+            className="flex border-t border-slate-100 px-2 md:hidden"
+          >
+            <button
+              type="button"
+              onClick={() => setActivePage('dashboard')}
+              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+                activePage === 'dashboard'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <LayoutDashboard className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span>Dashboard</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePage('data-barang')}
+              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+                activePage === 'data-barang'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Package className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span>Data Barang</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePage('kasir')}
+              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+                activePage === 'kasir'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Receipt className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span>Kasir</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePage('laporan')}
+              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+                activePage === 'laporan'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span>Laporan</span>
+            </button>
+          </nav>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {dataLoading ? (
+            <div className="space-y-6" aria-busy="true" aria-label="Memuat data dari database">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {[1, 2, 3, 4].map((slot) => (
+                  <div
+                    key={slot}
+                    className="h-28 animate-pulse rounded-xl border border-slate-200 bg-white p-5"
+                  />
+                ))}
+              </div>
+              <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            </div>
+          ) : activePage === 'dashboard' ? (
+            <DashboardView
+              items={items}
+              sales={sales}
+              onNavigateToData={() => setActivePage('data-barang')}
+              onNavigateToKasir={() => setActivePage('kasir')}
+              onOpenAddModal={handleOpenAddModal}
+            />
+          ) : activePage === 'data-barang' ? (
+            <BarangTableView
+              uid={user.uid}
+              items={items}
+              drafts={drafts}
+              wacLogs={wacLogs}
+              searchQuery={searchQuery}
+              isSubmitting={isSubmitting}
+              onSearchChange={setSearchQuery}
+              onOpenAddModal={handleOpenAddModal}
+              onOpenEditModal={handleOpenEditModal}
+              onOpenKoreksiHpp={(item) => setKoreksiHppBarangId(item.id)}
+              onRequestDelete={(item) => setDeletingItem(item)}
+              onCreateDraftBelanja={handleCreateDraftBelanja}
+              onRemoveDraftItem={handleRemoveDraftItem}
+              onUpdateDraftBelanja={handleUpdateDraftBelanja}
+              onApproveDraftBelanja={handleApproveDraftBelanja}
+              onDeleteDraftBelanja={handleDeleteDraftBelanja}
+            />
+          ) : activePage === 'kasir' ? (
+            <KasirView
+              items={items}
+              sales={sales}
+              isSubmitting={isSubmitting}
+              onRecordSales={handleRecordSales}
+              onRequestCancelSale={(sale) => setCancellingSale(sale)}
+              onOpenAddModal={handleOpenAddModal}
+            />
+          ) : (
+            <LaporanView
+              sales={sales}
+              onNavigateToKasir={() => setActivePage('kasir')}
+            />
+          )}
+        </main>
+      </div>
+
+      <BarangFormModal
+        isOpen={isFormOpen}
+        editingItem={editingItem}
+        isSubmitting={isSubmitting}
+        onClose={handleCloseFormModal}
+        onSave={handleSaveBarang}
+        onOpenKoreksiHpp={(item) => setKoreksiHppBarangId(item.id)}
+      />
+
+      <KoreksiHppModal
+        item={koreksiHppItem}
+        logs={wacLogs}
+        isSubmitting={isSubmitting}
+        onClose={() => {
+          if (!isSubmitting) setKoreksiHppBarangId(null);
+        }}
+        onSubmitKoreksi={handleKoreksiHppResmi}
+      />
+
+      <DeleteConfirmModal
+        item={deletingItem}
+        isSubmitting={isSubmitting}
+        onCancel={() => {
+          if (!isSubmitting) setDeletingItem(null);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
+
+      <CancelSaleConfirmModal
+        sale={cancellingSale}
+        isSubmitting={isSubmitting}
+        onCancel={() => {
+          if (!isSubmitting) setCancellingSale(null);
+        }}
+        onConfirm={handleConfirmCancelSale}
+      />
+
+      {feedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed right-4 bottom-4 z-40 rounded-lg border bg-white px-4 py-3 text-sm font-medium shadow-lg ${
+            feedback.type === 'error'
+              ? 'border-red-200 text-red-700'
+              : 'border-emerald-200 text-emerald-800'
+          }`}
+        >
+          {feedback.message}
+        </div>
+      )}
+
+      <OfflineIndicator />
+    </div>
+  );
+}

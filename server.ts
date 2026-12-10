@@ -1,0 +1,849 @@
+import 'dotenv/config';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import express, {
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+interface CatalogEntryInput {
+  id: string;
+  nama: string;
+  stok: number;
+  keterangan: string;
+}
+
+interface ParsedVoiceItem {
+  barangId: string;
+  namaTerdeteksi: string;
+  status: string;
+  jumlah: number;
+  satuan: string;
+}
+
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/wav',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/aac',
+  'audio/flac',
+]);
+
+const PORT = Number(process.env.PORT) || 3000;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+let cachedAiClient: GoogleGenAI | null = null;
+
+function getAiClient(): GoogleGenAI | null {
+  if (cachedAiClient) return cachedAiClient;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  cachedAiClient = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  return cachedAiClient;
+}
+
+function normalizeMimeType(rawMime: unknown): string | null {
+  if (typeof rawMime !== 'string') return null;
+  const base = rawMime.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (base === 'video/webm') return 'audio/webm';
+  if (base === 'audio/x-wav') return 'audio/wav';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (!ALLOWED_AUDIO_MIME_TYPES.has(base)) return null;
+  return base;
+}
+
+function isEmptyOrSilenceTranscript(rawText: string): boolean {
+  const cleaned = rawText.trim().toLowerCase();
+  if (!cleaned) return true;
+  return /^(\.\.\.|\[.*silence.*\]|\(.*silence.*\)|\[no speech\]|\(no speech\)|\[tidak ada suara\]|\(tidak ada suara\))$/i.test(
+    cleaned
+  );
+}
+
+function sanitizeCatalog(rawCatalog: unknown): CatalogEntryInput[] {
+  if (!Array.isArray(rawCatalog)) return [];
+  const result: CatalogEntryInput[] = [];
+  for (const item of rawCatalog.slice(0, 500)) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id.trim().slice(0, 120) : '';
+    const nama = typeof record.nama === 'string' ? record.nama.trim().slice(0, 160) : '';
+    if (!id || !nama) continue;
+    const stokRaw = Number(record.stok);
+    const stok = Number.isFinite(stokRaw) && stokRaw >= 0 ? Math.floor(stokRaw) : 0;
+    const keterangan =
+      typeof record.keterangan === 'string' ? record.keterangan.trim().slice(0, 200) : '';
+    result.push({ id, nama, stok, keterangan });
+  }
+  return result;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const status = (error as { status?: unknown }).status;
+  if (typeof status === 'number') return status;
+  const msg = error instanceof Error ? error.message : String(error);
+  if (msg.includes('"code":503') || msg.includes('UNAVAILABLE')) return 503;
+  if (msg.includes('"code":429') || msg.includes('RESOURCE_EXHAUSTED')) return 429;
+  if (msg.includes('"code":403') || msg.includes('PERMISSION_DENIED')) return 403;
+  if (msg.includes('"code":400') || msg.includes('API_KEY_INVALID')) return 400;
+  return undefined;
+}
+
+function isTransientError(error: unknown): boolean {
+  const status = getHttpStatus(error);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('high demand') ||
+    msg.includes('unavailable') ||
+    msg.includes('econnreset') ||
+    msg.includes('fetch failed')
+  );
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timeout after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function retryOnTransient<T>(
+  fn: () => Promise<T>,
+  retries = 2,
+  baseDelayMs = 500
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries && isTransientError(err)) {
+        await sleep(baseDelayMs * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
+function extractTranscriptionText(response: {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        text?: string;
+        audioTranscription?: { text?: string };
+      }>;
+    };
+  }>;
+  text?: string;
+}): string {
+  const parts = response.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts) && parts.length > 0) {
+    const joined = parts
+      .map((part) => {
+        if (typeof part.text === 'string' && part.text.trim()) return part.text;
+        if (typeof part.audioTranscription?.text === 'string') {
+          return part.audioTranscription.text;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (joined) return joined;
+  }
+  return (response.text ?? '').trim();
+}
+
+// Normalisasi fonetik Bahasa Indonesia agar pengucapan tidak harus sama persis
+function normalizeIndonesianPhonetic(raw: string): string {
+  let s = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Ejaan klasik & pelafalan umum toko Indonesia
+  s = s
+    .replace(/oe/g, 'u')
+    .replace(/dj/g, 'j')
+    .replace(/tj/g, 'c')
+    .replace(/ph/g, 'f')
+    .replace(/ie\b/g, 'i')
+    .replace(/ie/g, 'i')
+    .replace(/y/g, 'i')
+    .replace(/v/g, 'f')
+    .replace(/z/g, 's')
+    .replace(/([a-z])\1+/g, '$1');
+
+  return s.trim();
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(
+        curr[j - 1] + 1,
+        prev[j] + 1,
+        prev[j - 1] + cost
+      );
+    }
+    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j];
+  }
+
+  return prev[b.length];
+}
+
+function tokenSimilarity(a: string, b: string): number {
+  if (a === b) return 1;
+  if (!a || !b) return 0;
+  if (a.includes(b) || b.includes(a)) {
+    const ratio = Math.min(a.length, b.length) / Math.max(a.length, b.length);
+    return 0.72 + 0.28 * ratio;
+  }
+  const dist = levenshteinDistance(a, b);
+  const maxLen = Math.max(a.length, b.length);
+  const sim = 1 - dist / maxLen;
+  return sim > 0 ? sim : 0;
+}
+
+function scoreCatalogMatch(spokenName: string, item: CatalogEntryInput): number {
+  const normSpoken = normalizeIndonesianPhonetic(spokenName);
+  const normNama = normalizeIndonesianPhonetic(item.nama);
+  if (!normSpoken || !normNama) return 0;
+
+  if (normSpoken === normNama) return 1.0;
+
+  let substringBonus = 0;
+  if (normNama.includes(normSpoken) || normSpoken.includes(normNama)) {
+    const ratio = Math.min(normSpoken.length, normNama.length) / Math.max(normSpoken.length, normNama.length);
+    substringBonus = 0.78 + 0.2 * ratio;
+  }
+
+  const spokenTokens = normSpoken.split(' ').filter(Boolean);
+  const namaTokens = normNama.split(' ').filter(Boolean);
+  if (spokenTokens.length === 0 || namaTokens.length === 0) return substringBonus;
+
+  let matchedSum = 0;
+  for (const sTok of spokenTokens) {
+    let bestTokScore = 0;
+    for (const nTok of namaTokens) {
+      const sim = tokenSimilarity(sTok, nTok);
+      if (sim > bestTokScore) bestTokScore = sim;
+    }
+    // Bobot ekstra jika token angka varian (misal "16", "12", "600") cocok persis
+    const isNumeric = /^\d+$/.test(sTok);
+    if (isNumeric && bestTokScore < 1) {
+      matchedSum += bestTokScore * 0.25;
+    } else {
+      matchedSum += bestTokScore;
+    }
+  }
+  const tokenCoverage = matchedSum / spokenTokens.length;
+
+  let reverseSum = 0;
+  for (const nTok of namaTokens) {
+    let best = 0;
+    for (const sTok of spokenTokens) {
+      const sim = tokenSimilarity(nTok, sTok);
+      if (sim > best) best = sim;
+    }
+    reverseSum += best;
+  }
+  const reverseCoverage = reverseSum / namaTokens.length;
+
+  const fullDist = levenshteinDistance(normSpoken, normNama);
+  const fullSim = 1 - fullDist / Math.max(normSpoken.length, normNama.length);
+
+  const combined =
+    tokenCoverage * 0.55 + reverseCoverage * 0.25 + Math.max(0, fullSim) * 0.2;
+
+  return Math.max(substringBonus, combined);
+}
+
+function findBestCatalogMatch(
+  spokenName: string,
+  catalog: CatalogEntryInput[]
+): CatalogEntryInput | null {
+  let bestItem: CatalogEntryInput | null = null;
+  let bestScore = 0;
+
+  for (const item of catalog) {
+    const score = scoreCatalogMatch(spokenName, item);
+    if (score > bestScore) {
+      bestScore = score;
+      bestItem = item;
+    }
+  }
+
+  return bestScore >= 0.45 ? bestItem : null;
+}
+
+const NUMBER_WORD_MAP: Record<string, number> = {
+  satu: 1,
+  se: 1,
+  one: 1,
+  a: 1,
+  dua: 2,
+  two: 2,
+  tiga: 3,
+  three: 3,
+  empat: 4,
+  four: 4,
+  lima: 5,
+  five: 5,
+  enam: 6,
+  six: 6,
+  tujuh: 7,
+  seven: 7,
+  delapan: 8,
+  eight: 8,
+  sembilan: 9,
+  nine: 9,
+  sepuluh: 10,
+  ten: 10,
+  sebelas: 11,
+  eleven: 11,
+  twelve: 12,
+  thirteen: 13,
+  fourteen: 14,
+  fifteen: 15,
+  sixteen: 16,
+  seventeen: 17,
+  eighteen: 18,
+  nineteen: 19,
+  twenty: 20,
+  selusin: 12,
+  lusin: 12,
+  sekodi: 20,
+};
+
+function parseIndonesianQuantity(rawQtyText: string): number | null {
+  const cleaned = rawQtyText.trim().toLowerCase();
+  if (!cleaned) return null;
+
+  const digitMatch = cleaned.match(/\d+/);
+  if (digitMatch) {
+    const val = Number(digitMatch[0]);
+    if (Number.isFinite(val) && val >= 1) return Math.floor(val);
+  }
+
+  // Cek "dua puluh lima", "dua belas", dst.
+  const belasMatch = cleaned.match(/\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\s+belas\b/);
+  if (belasMatch) {
+    const base = NUMBER_WORD_MAP[belasMatch[1]] ?? 0;
+    if (base >= 2) return 10 + base;
+  }
+
+  const puluhMatch = cleaned.match(
+    /\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\s+puluh(?:\s+(satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan))?\b/
+  );
+  if (puluhMatch) {
+    const tens = (NUMBER_WORD_MAP[puluhMatch[1]] ?? 0) * 10;
+    const ones = puluhMatch[2] ? NUMBER_WORD_MAP[puluhMatch[2]] ?? 0 : 0;
+    if (tens >= 20) return tens + ones;
+  }
+
+  for (const token of cleaned.split(/\s+/)) {
+    if (token in NUMBER_WORD_MAP) {
+      return NUMBER_WORD_MAP[token];
+    }
+  }
+
+  if (/^se(?:bungkus|bks|botol|btl|pcs|sachet|dus|pak|pack|kotak|buah|biji|unit)$/.test(cleaned)) {
+    return 1;
+  }
+
+  return null;
+}
+
+const KNOWN_UNITS_REGEX =
+  /\b(bungkus|bunkus|bks|pcs|piece|pieces|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|pres|buah|biji|kg|gram|ons|liter|buah|unit)\b/i;
+
+const SALE_SEPARATOR_REGEX =
+  /\b(?:terjual(?:nya)?|tarjool|terjwal|kejual|laku|keluar|terbeli|jual)\b/i;
+
+function normalizeUnitWord(rawUnit: string | undefined): string {
+  if (!rawUnit) return 'bungkus';
+  const lower = rawUnit.trim().toLowerCase();
+  if (lower === 'bunkus' || lower === 'bks') return 'bungkus';
+  if (lower === 'btl') return 'botol';
+  if (lower === 'saset') return 'sachet';
+  if (lower === 'piece' || lower === 'pieces') return 'pcs';
+  return lower;
+}
+
+// Parser cadangan deterministik berbasis transkripsi nyata dari gemini-3.5-transcribe
+// Mendukung format: "Nama Barang - terjual - Qty (satuan)" serta variasi tanpa kata terjual
+function parseTranscriptFallback(
+  transcript: string,
+  catalog: CatalogEntryInput[]
+): ParsedVoiceItem[] {
+  const cleaned = transcript
+    .replace(/["""'']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return [];
+
+  // Pecah beberapa item jika admin menyebutkan lebih dari satu barang
+  const unitBoundaryRegex =
+    /((?:bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit)\b)[.,;]?\s*(?:\b(?:dan|sama|lalu|terus|kemudian)\b\s+)?/gi;
+
+  const chunks: string[] = [];
+  let lastIndex = 0;
+  for (const match of cleaned.matchAll(unitBoundaryRegex)) {
+    const idx = match.index ?? 0;
+    const endIdx = idx + match[0].length;
+    const segment = cleaned.slice(lastIndex, idx + match[1].length).trim();
+    if (segment) chunks.push(segment);
+    lastIndex = endIdx;
+  }
+  const tail = cleaned.slice(lastIndex).trim();
+  if (tail && tail.length > 1) {
+    chunks.push(tail);
+  }
+
+  const candidateSegments =
+    chunks.length > 0
+      ? chunks
+      : cleaned
+          .split(/[,;\n]+|\s+\bdan\b\s+/i)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+  const results: ParsedVoiceItem[] = [];
+
+  for (const segment of candidateSegments) {
+    const cleanSeg = segment.replace(/^[\s\-–—]+|[\s\-–—.,]+$/g, '').trim();
+    if (!cleanSeg) continue;
+
+    let spokenName = '';
+    let qtyPart = '';
+
+    const saleMatch = cleanSeg.match(SALE_SEPARATOR_REGEX);
+    if (saleMatch && typeof saleMatch.index === 'number') {
+      spokenName = cleanSeg
+        .slice(0, saleMatch.index)
+        .replace(/[\s\-–—:]+$/g, '')
+        .trim();
+      qtyPart = cleanSeg
+        .slice(saleMatch.index + saleMatch[0].length)
+        .replace(/^[\s\-–—:]+/g, '')
+        .trim();
+    } else {
+      // Coba format tanpa kata "terjual": "<nama barang> <angka/kata_angka> <satuan?>"
+      const trailingQtyMatch = cleanSeg.match(
+        /^(.*?)\s+(\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit))?$/i
+      );
+      if (trailingQtyMatch) {
+        spokenName = trailingQtyMatch[1].trim();
+        qtyPart = `${trailingQtyMatch[2]} ${trailingQtyMatch[3] ?? ''}`.trim();
+      } else {
+        spokenName = cleanSeg;
+      }
+    }
+
+    if (!spokenName) continue;
+
+    const parsedQty = parseIndonesianQuantity(qtyPart) ?? 1;
+    const unitMatch = qtyPart.match(KNOWN_UNITS_REGEX);
+    const satuan = normalizeUnitWord(unitMatch?.[1]);
+
+    const matchedItem = findBestCatalogMatch(spokenName, catalog);
+
+    results.push({
+      barangId: matchedItem ? matchedItem.id : '',
+      namaTerdeteksi: spokenName,
+      status: 'terjual',
+      jumlah: parsedQty,
+      satuan,
+    });
+  }
+
+  return results;
+}
+
+async function startServer() {
+  const app = express();
+  const httpServer = http.createServer(app);
+
+  app.use(express.json({ limit: '15mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
+  });
+
+  app.post('/api/voice-parse', async (req: Request, res: Response) => {
+    try {
+      const ai = getAiClient();
+      if (!ai) {
+        res.status(500).json({
+          error: 'Kunci API Gemini belum dikonfigurasi pada server.',
+        });
+        return;
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      const audioBase64 = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      const mimeType = normalizeMimeType(body?.mimeType);
+      const catalog = sanitizeCatalog(body?.catalog);
+
+      if (!audioBase64) {
+        res.status(400).json({ error: 'Data rekaman suara tidak boleh kosong.' });
+        return;
+      }
+      if (audioBase64.length > 14 * 1024 * 1024) {
+        res.status(413).json({
+          error: 'Durasi rekaman terlalu panjang. Silakan rekam ulang lebih singkat.',
+        });
+        return;
+      }
+      if (!mimeType) {
+        res.status(400).json({ error: 'Format audio tidak didukung oleh sistem.' });
+        return;
+      }
+      if (catalog.length === 0) {
+        res.status(400).json({
+          error: 'Daftar barang masih kosong. Tambahkan barang terlebih dahulu.',
+        });
+        return;
+      }
+
+      // Langkah 1: Transkripsi suara admin dengan gemini-3.5-transcribe (+ retry jika transient)
+      const transcribeResponse = await retryOnTransient(
+        () =>
+          withTimeout(
+            ai.models.generateContent({
+              model: 'gemini-3.5-transcribe',
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: audioBase64,
+                    },
+                  },
+                  {
+                    text: 'Transkripsikan rekaman suara kasir toko dalam Bahasa Indonesia ini secara akurat ke dalam teks Bahasa Indonesia. Pertahankan nama produk, merek, angka varian, kata terjual, jumlah, dan satuan seperti bungkus, pcs, botol, atau dus.',
+                  },
+                ],
+              },
+            }),
+            15000,
+            'Transkripsi suara'
+          ),
+        2,
+        500
+      );
+
+      const transcript = extractTranscriptionText(
+        transcribeResponse as Parameters<typeof extractTranscriptionText>[0]
+      );
+
+      if (isEmptyOrSilenceTranscript(transcript)) {
+        res.json({
+          transcript: '',
+          items: [],
+          message: 'Tidak ada suara ucapan yang terdeteksi. Coba ucapkan lebih dekat ke mikrofon.',
+        });
+        return;
+      }
+
+      // Langkah 2: Cocokkan hasil transkripsi dengan katalog Data Barang menggunakan AI,
+      // lalu lengkapi / cadangkan dengan pencocokan fonetik Indonesia jika model teks sibuk (503).
+      const catalogListText = catalog
+        .map(
+          (item) =>
+            `- id: ${JSON.stringify(item.id)} | nama: ${JSON.stringify(item.nama)} | stok: ${item.stok}${
+              item.keterangan ? ` | ket: ${JSON.stringify(item.keterangan)}` : ''
+            }`
+        )
+        .join('\n');
+
+      const matchingPrompt = [
+        'Anda adalah asisten pencatatan kasir toko di Indonesia.',
+        'Tugas Anda mengekstrak daftar barang terjual dari transkripsi suara admin dan mencocokkannya dengan daftar barang toko.',
+        'Pengucapan nama barang tidak harus sama persis dengan teks di katalog.',
+        'Format ucapan umum: "nama barang - terjual - qty (satuan)".',
+        '',
+        `Transkripsi suara admin: ${JSON.stringify(transcript)}`,
+        '',
+        'Daftar barang di toko:',
+        catalogListText,
+        '',
+        'Aturan:',
+        '1. Ekstrak semua barang terjual (bisa 1 atau lebih barang).',
+        '2. Cocokkan nama barang secara fleksibel / fonetik Indonesia (contoh: "Sampurna mild 16" -> "Sampoerna Mild 16", "Indomi" -> "Indomie", "Gudang garem" -> "Gudang Garam").',
+        '3. Isi "barangId" dengan "id" yang paling mendekati dari daftar barang. Jika benar-benar tidak ada yang mirip, isi "".',
+        '4. Isi "namaTerdeteksi" dengan nama barang yang diucapkan admin.',
+        '5. Isi "status" selalu dengan "terjual".',
+        '6. Isi "jumlah" sebagai bilangan bulat positif (ubah kata angka seperti "tiga" -> 3, "dua" -> 2, "satu" -> 1).',
+        '7. Isi "satuan" dengan satuan yang diucapkan (misal: "bungkus", "pcs", "botol", "sachet", "dus"), atau "bungkus" jika tidak disebut.',
+      ].join('\n');
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          items: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                barangId: { type: Type.STRING },
+                namaTerdeteksi: { type: Type.STRING },
+                status: { type: Type.STRING },
+                jumlah: { type: Type.INTEGER },
+                satuan: { type: Type.STRING },
+              },
+              required: ['barangId', 'namaTerdeteksi', 'status', 'jumlah', 'satuan'],
+            },
+          },
+        },
+        required: ['items'],
+      };
+
+      let llmItems: unknown[] | null = null;
+
+      // Coba gemini-4-hydrogen (ThinkingLevel.LOW + timeout 6s), lalu gemini-3.1-flash-lite jika sibuk
+      try {
+        const parseResponse = await withTimeout(
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: matchingPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema,
+            },
+          }),
+          6000,
+          'gemini-4-hydrogen'
+        );
+        const rawJson = (parseResponse.text ?? '').trim();
+        if (rawJson) {
+          const parsed = JSON.parse(rawJson) as { items?: unknown[] };
+          if (Array.isArray(parsed.items)) llmItems = parsed.items;
+        }
+      } catch (hydrogenErr) {
+        console.warn(
+          'gemini-4-hydrogen unavailable, trying fallback:',
+          getHttpStatus(hydrogenErr) ?? (hydrogenErr instanceof Error ? hydrogenErr.message : hydrogenErr)
+        );
+        try {
+          const fallbackResponse = await withTimeout(
+            ai.models.generateContent({
+              model: 'gemini-3.1-flash-lite',
+              contents: matchingPrompt,
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+                responseMimeType: 'application/json',
+                responseSchema,
+              },
+            }),
+            6000,
+            'gemini-3.1-flash-lite'
+          );
+          const rawJson = (fallbackResponse.text ?? '').trim();
+          if (rawJson) {
+            const parsed = JSON.parse(rawJson) as { items?: unknown[] };
+            if (Array.isArray(parsed.items)) llmItems = parsed.items;
+          }
+        } catch (liteErr) {
+          console.warn(
+            'gemini-3.1-flash-lite unavailable, using deterministic fuzzy matcher on transcript:',
+            getHttpStatus(liteErr) ?? (liteErr instanceof Error ? liteErr.message : liteErr)
+          );
+        }
+      }
+
+      const validIdSet = new Set(catalog.map((c) => c.id));
+      let finalItems: ParsedVoiceItem[] = [];
+
+      if (llmItems && llmItems.length > 0) {
+        for (const rawItem of llmItems) {
+          if (!rawItem || typeof rawItem !== 'object') continue;
+          const record = rawItem as Record<string, unknown>;
+          const namaTerdeteksi =
+            typeof record.namaTerdeteksi === 'string' && record.namaTerdeteksi.trim()
+              ? record.namaTerdeteksi.trim().slice(0, 160)
+              : 'Barang tidak dikenal';
+
+          const rawBarangId =
+            typeof record.barangId === 'string' ? record.barangId.trim() : '';
+          let barangId = validIdSet.has(rawBarangId) ? rawBarangId : '';
+
+          // Jika model belum menemukan kecocokan tepat, bantu cocokkan secara fonetik
+          if (!barangId && namaTerdeteksi !== 'Barang tidak dikenal') {
+            const fuzzyMatch = findBestCatalogMatch(namaTerdeteksi, catalog);
+            if (fuzzyMatch) barangId = fuzzyMatch.id;
+          }
+
+          const rawQty = Number(record.jumlah);
+          const jumlah =
+            Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
+          const satuan = normalizeUnitWord(
+            typeof record.satuan === 'string' ? record.satuan : undefined
+          ).slice(0, 40);
+
+          finalItems.push({
+            barangId,
+            namaTerdeteksi,
+            status: 'terjual',
+            jumlah,
+            satuan,
+          });
+        }
+      } else {
+        // Jalankan parser & pencocokan fonetik pada hasil transkripsi nyata dari gemini-3.5-transcribe
+        finalItems = parseTranscriptFallback(transcript, catalog);
+      }
+
+      res.json({
+        transcript,
+        items: finalItems,
+      });
+    } catch (error) {
+      const status = getHttpStatus(error);
+      console.error('Error in /api/voice-parse:', status ?? '', error);
+
+      if (status === 400 || status === 403) {
+        res.status(502).json({
+          error: 'Kunci API Gemini tidak valid atau belum aktif pada server.',
+        });
+        return;
+      }
+      if (status === 429) {
+        res.status(429).json({
+          error: 'Batas permintaan layanan suara tercapai. Tunggu beberapa detik lalu coba lagi.',
+        });
+        return;
+      }
+      if (status === 503) {
+        res.status(503).json({
+          error: 'Layanan pengenalan suara sedang mengalami lonjakan trafik. Silakan coba lagi sebentar lagi.',
+        });
+        return;
+      }
+
+      res.status(500).json({
+        error: 'Gagal memproses rekaman suara. Silakan coba lagi beberapa saat lagi.',
+      });
+    }
+  });
+
+  // Catch unhandled /api routes as JSON 404 before SPA fallback
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
+  // Pastikan error parsing JSON atau payload terlalu besar mengembalikan JSON, bukan HTML
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/')) {
+      const status =
+        typeof (err as { status?: number })?.status === 'number'
+          ? (err as { status: number }).status
+          : 400;
+      if (status === 413) {
+        res.status(413).json({
+          error: 'Durasi rekaman terlalu panjang. Silakan rekam ulang lebih singkat.',
+        });
+        return;
+      }
+      res.status(status).json({
+        error: 'Permintaan tidak valid.',
+      });
+      return;
+    }
+    next(err);
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: {
+          server: httpServer,
+        },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.get('*', (_req: Request, res: Response) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build files not found.');
+      }
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server berjalan pada http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Gagal memulai server:', err);
+  process.exit(1);
+});

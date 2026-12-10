@@ -1,0 +1,389 @@
+{
+  "entities": {
+    "Barang": {
+      "title": "Barang",
+      "description": "Data stok barang toko beserta harga modal, harga jual, jumlah stok, dan keterangan.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko yang berhak mengelola barang ini.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nama": {
+          "type": "string",
+          "description": "Nama produk barang.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "hargaModal": {
+          "type": "number",
+          "description": "Harga beli barang dari pemasok dalam Rupiah."
+        },
+        "hargaJual": {
+          "type": "number",
+          "description": "Harga jual barang kepada pelanggan dalam Rupiah."
+        },
+        "stok": {
+          "type": "integer",
+          "description": "Jumlah unit stok barang yang tersedia."
+        },
+        "keterangan": {
+          "type": "string",
+          "description": "Catatan tambahan mengenai barang.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan dokumen di server."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir dokumen di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "nama",
+        "hargaModal",
+        "hargaJual",
+        "stok",
+        "keterangan",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Penjualan": {
+      "title": "Penjualan",
+      "description": "Catatan barang terjual dari kasir beserta total penjualan dan keuntungan.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko yang mencatat penjualan.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barangId": {
+          "type": "string",
+          "description": "ID dokumen barang yang terjual.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaBarang": {
+          "type": "string",
+          "description": "Salinan nama barang saat transaksi terjadi.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "hargaModal": {
+          "type": "number",
+          "description": "Harga modal per unit saat transaksi."
+        },
+        "hargaJual": {
+          "type": "number",
+          "description": "Harga jual per unit saat transaksi."
+        },
+        "jumlah": {
+          "type": "integer",
+          "description": "Jumlah unit barang yang terjual."
+        },
+        "totalPenjualan": {
+          "type": "number",
+          "description": "Total omzet penjualan (hargaJual * jumlah)."
+        },
+        "totalKeuntungan": {
+          "type": "number",
+          "description": "Total keuntungan penjualan ((hargaJual - hargaModal) * jumlah)."
+        },
+        "catatan": {
+          "type": "string",
+          "description": "Catatan tambahan penjualan.",
+          "maxLength": 300
+        },
+        "tanggal": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Tanggal penjualan dalam format ISO 8601.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencatatan dokumen di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "barangId",
+        "namaBarang",
+        "hargaModal",
+        "hargaJual",
+        "jumlah",
+        "totalPenjualan",
+        "totalKeuntungan",
+        "catatan",
+        "tanggal",
+        "createdAt"
+      ]
+    },
+    "DraftBelanja": {
+      "title": "DraftBelanja",
+      "description": "Draft daftar belanja grosir atau supplier sebelum barang masuk disetujui ke stok toko.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko yang membuat draft belanja.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "catatan": {
+          "type": "string",
+          "description": "Catatan atau nama supplier untuk daftar belanja ini.",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "description": "Status proses draft belanja.",
+          "enum": ["draft", "selesai"]
+        },
+        "itemCount": {
+          "type": "integer",
+          "description": "Jumlah jenis barang di dalam daftar belanja."
+        },
+        "totalBungkus": {
+          "type": "integer",
+          "description": "Total kuantitas keseluruhan dalam satuan bungkus."
+        },
+        "totalBelanjaModal": {
+          "type": "number",
+          "description": "Total nilai modal belanja dari seluruh barang dalam daftar."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan draft di server."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir draft di server."
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu saat barang dari draft disetujui masuk ke stok barang."
+        }
+      },
+      "required": [
+        "ownerId",
+        "catatan",
+        "status",
+        "itemCount",
+        "totalBungkus",
+        "totalBelanjaModal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DraftBelanjaItem": {
+      "title": "DraftBelanjaItem",
+      "description": "Rincian tiap barang di dalam draft daftar belanja grosir.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "draftId": {
+          "type": "string",
+          "description": "ID dokumen draft belanja induk.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barangId": {
+          "type": "string",
+          "description": "ID dokumen barang di koleksi barang.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaBarang": {
+          "type": "string",
+          "description": "Nama barang saat daftar belanja dibuat.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "hargaModal": {
+          "type": "number",
+          "description": "Harga modal per bungkus saat daftar belanja dibuat."
+        },
+        "qty": {
+          "type": "integer",
+          "description": "Jumlah belanja dalam satuan yang dipilih."
+        },
+        "satuan": {
+          "type": "string",
+          "description": "Satuan belanja barang (bungkus atau slop).",
+          "enum": ["bungkus", "slop"]
+        },
+        "totalBungkus": {
+          "type": "integer",
+          "description": "Jumlah konversi dalam satuan bungkus (1 slop = 10 bungkus)."
+        },
+        "subtotalModal": {
+          "type": "number",
+          "description": "Total harga modal baris belanja (hargaModal * totalBungkus)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan baris belanja di server."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan baris belanja di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "draftId",
+        "barangId",
+        "namaBarang",
+        "hargaModal",
+        "qty",
+        "satuan",
+        "totalBungkus",
+        "subtotalModal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JejakWac": {
+      "title": "JejakWac",
+      "description": "Riwayat audit perhitungan Weighted Average Cost (WAC) dan koreksi resmi HPP modal barang.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barangId": {
+          "type": "string",
+          "description": "ID dokumen barang terkait.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaBarang": {
+          "type": "string",
+          "description": "Nama barang saat perubahan HPP dicatat.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sumber": {
+          "type": "string",
+          "description": "Sumber perubahan WAC/HPP.",
+          "enum": ["stok_awal", "koreksi_resmi", "belanja_masuk"]
+        },
+        "hppSebelumnya": {
+          "type": "number",
+          "description": "Harga modal rata-rata (WAC) sebelum perubahan."
+        },
+        "hppBaru": {
+          "type": "number",
+          "description": "Harga modal rata-rata (WAC) setelah dihitung."
+        },
+        "hargaBeliBaru": {
+          "type": "number",
+          "description": "Harga modal pembelian terbaru per bungkus."
+        },
+        "stokSebelumnya": {
+          "type": "integer",
+          "description": "Stok barang sebelum perubahan."
+        },
+        "qtyMasuk": {
+          "type": "integer",
+          "description": "Jumlah barang masuk pada transaksi/koreksi ini."
+        },
+        "stokSesudah": {
+          "type": "integer",
+          "description": "Jumlah stok barang setelah perubahan."
+        },
+        "alasan": {
+          "type": "string",
+          "description": "Catatan atau alasan resmi koreksi HPP.",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencatatan jejak WAC di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "barangId",
+        "namaBarang",
+        "sumber",
+        "hppSebelumnya",
+        "hppBaru",
+        "hargaBeliBaru",
+        "stokSebelumnya",
+        "qtyMasuk",
+        "stokSesudah",
+        "alasan",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/barang/{barangId}": {
+      "schema": {
+        "$ref": "#/entities/Barang"
+      },
+      "description": "Koleksi data stok barang toko milik masing-masing pengguna."
+    },
+    "/penjualan/{penjualanId}": {
+      "schema": {
+        "$ref": "#/entities/Penjualan"
+      },
+      "description": "Koleksi riwayat barang terjual untuk perhitungan keuntungan dan laporan keuangan bulanan."
+    },
+    "/draftBelanja/{draftId}": {
+      "schema": {
+        "$ref": "#/entities/DraftBelanja"
+      },
+      "description": "Koleksi draft daftar belanja grosir/supplier sebelum disetujui masuk ke stok barang."
+    },
+    "/draftBelanja/{draftId}/items/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/DraftBelanjaItem"
+      },
+      "description": "Subkoleksi daftar item barang yang ada pada sebuah draft belanja grosir."
+    },
+    "/jejakWac/{logId}": {
+      "schema": {
+        "$ref": "#/entities/JejakWac"
+      },
+      "description": "Koleksi jejak audit WAC / koreksi resmi HPP modal barang."
+    }
+  }
+}
