@@ -25,8 +25,9 @@ import {
   PenjualanItem,
   SLOP_MULTIPLIER,
   SatuanBelanja,
+  decodeKeteranganAndTags,
+  encodeKeteranganWithTags,
   hitungWac,
-  normalizeBarangTags,
 } from '../types/inventory';
 
 const BARANG_COLLECTION = 'barang';
@@ -96,14 +97,15 @@ export function subscribeBarang(
     (snapshot) => {
       const mapped: Array<BarangItem & { _createdMs: number }> = snapshot.docs.map((docSnap) => {
         const data = docSnap.data();
+        const decoded = decodeKeteranganAndTags(data.keterangan, data.tags);
         return {
           id: docSnap.id,
           nama: typeof data.nama === 'string' ? data.nama : '',
           hargaModal: typeof data.hargaModal === 'number' ? data.hargaModal : 0,
           hargaJual: typeof data.hargaJual === 'number' ? data.hargaJual : 0,
           stok: typeof data.stok === 'number' ? data.stok : 0,
-          keterangan: typeof data.keterangan === 'string' ? data.keterangan : '',
-          tags: normalizeBarangTags(data.tags),
+          keterangan: decoded.keterangan,
+          tags: decoded.tags,
           _createdMs: timestampToMillis(data.createdAt),
         };
       });
@@ -906,7 +908,16 @@ export async function createBarangInDb(
   const id = generateRecordId();
   const path = `${BARANG_COLLECTION}/${id}`;
   const cleanNama = data.nama.trim().slice(0, BARANG_NAMA_MAX_LENGTH);
-  const cleanTags = normalizeBarangTags(data.tags);
+  const encodedKeterangan = encodeKeteranganWithTags(
+    data.keterangan,
+    data.tags,
+    BARANG_KETERANGAN_MAX_LENGTH
+  );
+  if (encodedKeterangan.tooLong) {
+    throw new Error(
+      `Gabungan keterangan dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
+    );
+  }
   const batch = writeBatch(db);
 
   batch.set(doc(db, BARANG_COLLECTION, id), {
@@ -915,8 +926,7 @@ export async function createBarangInDb(
     hargaModal: data.hargaModal,
     hargaJual: data.hargaJual,
     stok: data.stok,
-    keterangan: data.keterangan.trim().slice(0, BARANG_KETERANGAN_MAX_LENGTH),
-    tags: cleanTags,
+    keterangan: encodedKeterangan.value,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -948,12 +958,22 @@ export async function updateBarangInDb(
   data: Omit<BarangItem, 'id'>
 ): Promise<void> {
   const path = `${BARANG_COLLECTION}/${barangId}`;
+  const encodedKeterangan = encodeKeteranganWithTags(
+    data.keterangan,
+    data.tags,
+    BARANG_KETERANGAN_MAX_LENGTH
+  );
+  if (encodedKeterangan.tooLong) {
+    throw new Error(
+      `Gabungan keterangan dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
+    );
+  }
+
   const payload = {
     nama: data.nama.trim().slice(0, BARANG_NAMA_MAX_LENGTH),
     hargaJual: data.hargaJual,
     stok: data.stok,
-    keterangan: data.keterangan.trim().slice(0, BARANG_KETERANGAN_MAX_LENGTH),
-    tags: normalizeBarangTags(data.tags),
+    keterangan: encodedKeterangan.value,
     updatedAt: serverTimestamp(),
   };
 

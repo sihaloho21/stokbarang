@@ -12,7 +12,7 @@
 9. Every `DraftBelanjaItem` belongs to a parent `DraftBelanja` owned by `request.auth.uid` (verified via Master Gate `get`/`getAfter`), enforces `totalBungkus == qty` for `'bungkus'` and `totalBungkus == qty * 10` for `'slop'`, and cannot be updated or individually deleted once the parent draft reaches `'selesai'`.
 10. `Barang.hargaModal` is protected from casual form edits; it can only change via restock (`stok + hargaModal`) or official HPP correction (`Koreksi HPP Resmi`), accompanied by an immutable `JejakWac` audit entry.
 11. `JejakWac` documents are strictly append-only (`allow update: if false; allow delete: if false;`) and must reference a valid `Barang` owned by `request.auth.uid`.
-12. `Barang.tags` is an optional list of up to 10 non-empty strings (max 30 chars each).
+12. `Barang.tags` (up to 10 tags, max 30 chars each) are serialized within `Barang.keterangan` (<= 500 chars total) to remain compatible with the existing 8-field `Barang` Firestore schema.
 
 ## 2. Adversarial Payloads (Dirty Dozen)
 1. Unauthenticated read/write on `/barang/{id}` -> `PERMISSION_DENIED`

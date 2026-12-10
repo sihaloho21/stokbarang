@@ -1,6 +1,8 @@
 export const BARANG_TAG_MAX_COUNT = 10;
 export const BARANG_TAG_MAX_LENGTH = 30;
 
+const KETERANGAN_TAGS_REGEX = /(?:\r?\n)*#tags:(\[[^\r\n]*\])$/;
+
 export function normalizeSingleTag(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, BARANG_TAG_MAX_LENGTH);
 }
@@ -22,6 +24,61 @@ export function normalizeBarangTags(rawTags: unknown): string[] {
   }
 
   return result;
+}
+
+export function decodeKeteranganAndTags(
+  rawKeterangan: unknown,
+  rawTagsField?: unknown
+): { keterangan: string; tags: string[] } {
+  const rawText = typeof rawKeterangan === 'string' ? rawKeterangan : '';
+  let cleanKeterangan = rawText;
+  let embeddedTags: string[] = [];
+
+  const match = rawText.match(KETERANGAN_TAGS_REGEX);
+  if (match) {
+    try {
+      const parsed: unknown = JSON.parse(match[1]);
+      if (Array.isArray(parsed)) {
+        embeddedTags = normalizeBarangTags(parsed);
+        cleanKeterangan = rawText.slice(0, rawText.length - match[0].length).trim();
+      }
+    } catch {
+      // Leave rawText intact if suffix is not valid JSON
+    }
+  }
+
+  const fieldTags = normalizeBarangTags(rawTagsField);
+  const mergedTags = normalizeBarangTags([...fieldTags, ...embeddedTags]);
+
+  return {
+    keterangan: cleanKeterangan,
+    tags: mergedTags,
+  };
+}
+
+export function encodeKeteranganWithTags(
+  rawKeterangan: string,
+  rawTags: string[],
+  maxLength = 500
+): { value: string; tooLong: boolean } {
+  const { keterangan: stripped } = decodeKeteranganAndTags(rawKeterangan);
+  const cleanKeterangan = stripped.trim();
+  const cleanTags = normalizeBarangTags(rawTags);
+
+  if (cleanTags.length === 0) {
+    return {
+      value: cleanKeterangan.slice(0, maxLength),
+      tooLong: cleanKeterangan.length > maxLength,
+    };
+  }
+
+  const suffix = `#tags:${JSON.stringify(cleanTags)}`;
+  const combined = cleanKeterangan ? `${cleanKeterangan}\n${suffix}` : suffix;
+
+  return {
+    value: combined,
+    tooLong: combined.length > maxLength,
+  };
 }
 
 export function collectAvailableTags(items: BarangItem[]): string[] {

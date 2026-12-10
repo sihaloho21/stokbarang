@@ -98,8 +98,15 @@ function formatAuthError(error: unknown): string {
 
 function formatWriteError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (message.toLowerCase().includes('quota exceeded')) {
+  const lower = message.toLowerCase();
+  if (lower.includes('quota exceeded')) {
     return 'Kuota harian database tercapai. Kuota akan diperbarui besok (tengah malam waktu Pasifik).';
+  }
+  if (
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('permission-denied')
+  ) {
+    return 'Izin database Firestore menolak penyimpanan. Pastikan Anda masuk dengan akun yang benar dan data tidak melebihi batas aturan database.';
   }
   if (
     message.includes('Stok barang') ||
@@ -121,7 +128,8 @@ function formatWriteError(error: unknown): string {
     message.includes('Mode porsi') ||
     message.includes('wajib diisi') ||
     message.includes('bilangan bulat') ||
-    message.includes('tidak ditemukan')
+    message.includes('tidak ditemukan') ||
+    message.includes('Gabungan keterangan')
   ) {
     return message;
   }

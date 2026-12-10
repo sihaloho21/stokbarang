@@ -12,6 +12,7 @@ import {
   BarangFormErrors,
   BarangFormValues,
   BarangItem,
+  encodeKeteranganWithTags,
   formatRupiah,
   hitungSelisihHarga,
   normalizeBarangTags,
@@ -120,45 +121,60 @@ export function BarangFormModal({
 
   function appendTags(rawText: string, baseTags: string[]): {
     nextTags: string[];
+    rejectedText: string;
     errorMsg?: string;
   } {
-    const parts = rawText
+    const rawParts = rawText
       .split(',')
-      .map((part) => normalizeSingleTag(part))
+      .map((part) => part.replace(/\s+/g, ' ').trim())
       .filter(Boolean);
 
-    if (parts.length === 0) {
-      return { nextTags: baseTags };
+    if (rawParts.length === 0) {
+      return { nextTags: baseTags, rejectedText: '' };
     }
 
     const existingKeys = new Set(baseTags.map((tag) => tag.toLowerCase()));
     const nextTags = [...baseTags];
+    const oversizedParts: string[] = [];
     let hitLimit = false;
 
-    for (const part of parts) {
-      const key = part.toLowerCase();
+    for (const part of rawParts) {
+      if (part.length > BARANG_TAG_MAX_LENGTH) {
+        oversizedParts.push(part);
+        continue;
+      }
+      const clean = normalizeSingleTag(part);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
       if (existingKeys.has(key)) continue;
       if (nextTags.length >= BARANG_TAG_MAX_COUNT) {
         hitLimit = true;
         break;
       }
       existingKeys.add(key);
-      nextTags.push(part);
+      nextTags.push(clean);
+    }
+
+    const errorsList: string[] = [];
+    if (oversizedParts.length > 0) {
+      errorsList.push(`Setiap tag maksimal ${BARANG_TAG_MAX_LENGTH} karakter.`);
+    }
+    if (hitLimit) {
+      errorsList.push(`Maksimal ${BARANG_TAG_MAX_COUNT} tag per barang.`);
     }
 
     return {
       nextTags,
-      errorMsg: hitLimit
-        ? `Maksimal ${BARANG_TAG_MAX_COUNT} tag per barang.`
-        : undefined,
+      rejectedText: oversizedParts.join(', '),
+      errorMsg: errorsList.length > 0 ? errorsList.join(' ') : undefined,
     };
   }
 
   function handleAddTagFromInput() {
     if (!tagInput.trim()) return;
-    const { nextTags, errorMsg } = appendTags(tagInput, values.tags);
+    const { nextTags, rejectedText, errorMsg } = appendTags(tagInput, values.tags);
     setValues((prev) => ({ ...prev, tags: nextTags }));
-    setTagInput('');
+    setTagInput(rejectedText);
     setErrors((prev) => ({ ...prev, tags: errorMsg }));
   }
 
@@ -243,6 +259,14 @@ export function BarangFormModal({
     const normalizedTags = normalizeBarangTags(current.tags);
     if (current.tags.length > BARANG_TAG_MAX_COUNT) {
       nextErrors.tags = `Maksimal ${BARANG_TAG_MAX_COUNT} tag per barang.`;
+    } else if (
+      encodeKeteranganWithTags(
+        current.keterangan,
+        normalizedTags,
+        BARANG_KETERANGAN_MAX_LENGTH
+      ).tooLong
+    ) {
+      nextErrors.tags = `Gabungan keterangan dan tag melebihi batas ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`;
     }
 
     if (
@@ -270,8 +294,12 @@ export function BarangFormModal({
 
   function handleFieldChange(field: 'nama' | 'hargaModal' | 'hargaJual' | 'stok' | 'keterangan', nextValue: string) {
     setValues((prev) => ({ ...prev, [field]: nextValue }));
-    if (field in errors) {
-      setErrors((prev) => ({ ...prev, [field]: undefined }));
+    if (field in errors || (field === 'keterangan' && errors.tags)) {
+      setErrors((prev) => ({
+        ...prev,
+        [field]: undefined,
+        ...(field === 'keterangan' ? { tags: undefined } : {}),
+      }));
     }
   }
 
@@ -284,7 +312,7 @@ export function BarangFormModal({
       const merged = appendTags(tagInput, values.tags);
       if (merged.errorMsg) {
         setValues((prev) => ({ ...prev, tags: merged.nextTags }));
-        setTagInput('');
+        setTagInput(merged.rejectedText);
         setErrors((prev) => ({ ...prev, tags: merged.errorMsg }));
         return;
       }
@@ -548,7 +576,7 @@ export function BarangFormModal({
               <input
                 id="input-tag-barang"
                 type="text"
-                maxLength={BARANG_TAG_MAX_LENGTH}
+                maxLength={150}
                 value={tagInput}
                 onChange={(e) => {
                   setTagInput(e.target.value);

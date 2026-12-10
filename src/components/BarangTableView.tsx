@@ -119,7 +119,7 @@ export function BarangTableView({
   useEffect(() => {
     if (!selectedTag) return;
     if (selectedTag === UNTAGGED_FILTER) {
-      if (tagSummary.untaggedCount === 0) {
+      if (tagSummary.untaggedCount === 0 || tagSummary.tags.length === 0) {
         setSelectedTag('');
       }
       return;
