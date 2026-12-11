@@ -1,10 +1,17 @@
 import { AlertCircle, Check, Mic, Plus, RotateCcw, Square, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BarangItem, formatAngka } from '../types/inventory';
+import {
+  BarangItem,
+  SaleSatuanType,
+  formatAngka,
+  formatStokRokokDisplay,
+  getTotalBatang,
+} from '../types/inventory';
 
 export interface ApprovedVoiceEntry {
   barangId: string;
   jumlah: number;
+  satuan?: SaleSatuanType;
 }
 
 interface VoiceReviewRow {
@@ -98,6 +105,7 @@ export function VoiceKasirPanel({
   const timerRef = useRef<number | null>(null);
   const cancelledRef = useRef<boolean>(false);
   const isRequestingMicRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
   const itemsRef = useRef<BarangItem[]>(items);
 
   useEffect(() => {
@@ -127,7 +135,9 @@ export function VoiceKasirPanel({
   }
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       cancelledRef.current = true;
       stopMediaResources();
     };
@@ -143,18 +153,21 @@ export function VoiceKasirPanel({
   }, [stage, elapsedSeconds]);
 
   async function processAudioBlob(blob: Blob, mimeType: string) {
+    if (!isMountedRef.current) return;
     setStage('processing');
     setErrorMsg(null);
     setInfoMsg(null);
 
     try {
       if (blob.size < 256) {
+        if (!isMountedRef.current) return;
         setStage('idle');
         setErrorMsg('Rekaman terlalu singkat. Silakan tahan dan ucapkan lebih jelas.');
         return;
       }
 
       const audioBase64 = await blobToBase64(blob);
+      if (!isMountedRef.current) return;
       const currentItems = itemsRef.current;
 
       const response = await fetch('/api/voice-parse', {
@@ -168,7 +181,7 @@ export function VoiceKasirPanel({
           catalog: currentItems.map((item) => ({
             id: item.id,
             nama: item.nama,
-            stok: item.stok,
+            stok: item.eceranConfig ? getTotalBatang(item) : item.stok,
             keterangan: item.keterangan,
           })),
         }),
@@ -203,29 +216,48 @@ export function VoiceKasirPanel({
       if (!response.ok) {
         throw new Error(data.error || 'Gagal memproses rekaman suara.');
       }
+      if (!isMountedRef.current) return;
 
       const nextTranscript = (data.transcript ?? '').trim();
       setTranscript(nextTranscript);
 
       const mappedRows: VoiceReviewRow[] = Array.isArray(data.items)
-        ? data.items.map((entry) => ({
-            localId: createLocalId(),
-            barangId: typeof entry.barangId === 'string' ? entry.barangId : '',
-            namaTerdeteksi:
-              typeof entry.namaTerdeteksi === 'string' && entry.namaTerdeteksi.trim()
-                ? entry.namaTerdeteksi.trim()
-                : 'Barang tidak dikenal',
-            status: 'Terjual',
-            jumlahRaw: String(
-              typeof entry.jumlah === 'number' && entry.jumlah >= 1
-                ? Math.floor(entry.jumlah)
-                : 1
-            ),
-            satuan:
+        ? data.items.map((entry) => {
+            const matchedId = typeof entry.barangId === 'string' ? entry.barangId : '';
+            const matchedItem = matchedId
+              ? currentItems.find((it) => it.id === matchedId)
+              : undefined;
+            const rawSatuan =
               typeof entry.satuan === 'string' && entry.satuan.trim()
                 ? entry.satuan.trim()
-                : 'bungkus',
-          }))
+                : 'bungkus';
+            let normalizedSatuan = rawSatuan;
+            if (matchedItem?.eceranConfig) {
+              const lower = rawSatuan.toLowerCase();
+              if (lower.includes('batang') || lower.includes('btg')) {
+                normalizedSatuan = 'batang';
+              } else if (matchedItem.stok <= 0 && getTotalBatang(matchedItem) > 0) {
+                normalizedSatuan = 'batang';
+              } else {
+                normalizedSatuan = 'bungkus';
+              }
+            }
+            return {
+              localId: createLocalId(),
+              barangId: matchedId,
+              namaTerdeteksi:
+                typeof entry.namaTerdeteksi === 'string' && entry.namaTerdeteksi.trim()
+                  ? entry.namaTerdeteksi.trim()
+                  : 'Barang tidak dikenal',
+              status: 'Terjual',
+              jumlahRaw: String(
+                typeof entry.jumlah === 'number' && entry.jumlah >= 1
+                  ? Math.floor(entry.jumlah)
+                  : 1
+              ),
+              satuan: normalizedSatuan,
+            };
+          })
         : [];
 
       setReviewRows(mappedRows);
@@ -240,6 +272,7 @@ export function VoiceKasirPanel({
 
       setStage('review');
     } catch (err) {
+      if (!isMountedRef.current) return;
       setStage('idle');
       setErrorMsg(
         err instanceof Error
@@ -274,6 +307,13 @@ export function VoiceKasirPanel({
     isRequestingMicRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!isMountedRef.current) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
+
       streamRef.current = stream;
       chunksRef.current = [];
       cancelledRef.current = false;
@@ -301,6 +341,7 @@ export function VoiceKasirPanel({
         chunksRef.current = [];
         stopMediaResources();
 
+        if (!isMountedRef.current) return;
         if (wasCancelled) {
           setStage('idle');
           return;
@@ -313,6 +354,7 @@ export function VoiceKasirPanel({
       recorder.onerror = () => {
         cancelledRef.current = true;
         stopMediaResources();
+        if (!isMountedRef.current) return;
         setStage('idle');
         setErrorMsg('Terjadi kesalahan saat merekam suara dari mikrofon.');
       };
@@ -326,6 +368,7 @@ export function VoiceKasirPanel({
       }, 1000);
     } catch (err) {
       stopMediaResources();
+      if (!isMountedRef.current) return;
       setStage('idle');
       const errName = err instanceof DOMException ? err.name : '';
       if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
@@ -369,8 +412,22 @@ export function VoiceKasirPanel({
 
   function handleRowProductChange(localId: string, barangId: string) {
     setErrorMsg(null);
+    const matched = barangId ? itemMap.get(barangId) : undefined;
     setReviewRows((prev) =>
-      prev.map((row) => (row.localId === localId ? { ...row, barangId } : row))
+      prev.map((row) => {
+        if (row.localId !== localId) return row;
+        if (matched?.eceranConfig) {
+          const lower = row.satuan.toLowerCase();
+          const nextSatuan: SaleSatuanType =
+            lower.includes('batang') || lower.includes('btg')
+              ? 'batang'
+              : matched.stok <= 0 && getTotalBatang(matched) > 0
+                ? 'batang'
+                : 'bungkus';
+          return { ...row, barangId, satuan: nextSatuan };
+        }
+        return { ...row, barangId };
+      })
     );
   }
 
@@ -378,6 +435,13 @@ export function VoiceKasirPanel({
     setErrorMsg(null);
     setReviewRows((prev) =>
       prev.map((row) => (row.localId === localId ? { ...row, jumlahRaw } : row))
+    );
+  }
+
+  function handleRowSatuanChange(localId: string, satuan: SaleSatuanType) {
+    setErrorMsg(null);
+    setReviewRows((prev) =>
+      prev.map((row) => (row.localId === localId ? { ...row, satuan } : row))
     );
   }
 
@@ -403,13 +467,28 @@ export function VoiceKasirPanel({
 
   const rowValidations = useMemo(() => {
     const requestedPerBarang = new Map<string, number>();
+    const requestedBatangPerBarang = new Map<string, number>();
     for (const row of reviewRows) {
       const qty = parsePositiveInt(row.jumlahRaw);
-      if (row.barangId && qty !== null) {
+      const matched = row.barangId ? itemMap.get(row.barangId) : undefined;
+      if (matched && qty !== null) {
         requestedPerBarang.set(
           row.barangId,
           (requestedPerBarang.get(row.barangId) ?? 0) + qty
         );
+        if (matched.eceranConfig) {
+          const rowSatuan: SaleSatuanType =
+            row.satuan.toLowerCase().includes('batang') ||
+            row.satuan.toLowerCase().includes('btg')
+              ? 'batang'
+              : 'bungkus';
+          const batang =
+            rowSatuan === 'batang' ? qty : qty * matched.eceranConfig.isiPerBungkus;
+          requestedBatangPerBarang.set(
+            row.barangId,
+            (requestedBatangPerBarang.get(row.barangId) ?? 0) + batang
+          );
+        }
       }
     }
 
@@ -423,7 +502,8 @@ export function VoiceKasirPanel({
           error: 'Pilih barang dari Data Barang.',
         };
       }
-      if (matched.stok <= 0) {
+      const totalBatangAvailable = getTotalBatang(matched);
+      if (totalBatangAvailable <= 0) {
         return {
           valid: false,
           error: 'Stok barang ini sedang habis.',
@@ -434,6 +514,27 @@ export function VoiceKasirPanel({
           valid: false,
           error: 'Jumlah harus bilangan bulat minimal 1.',
         };
+      }
+      if (matched.eceranConfig) {
+        const rowSatuan: SaleSatuanType =
+          row.satuan.toLowerCase().includes('batang') ||
+          row.satuan.toLowerCase().includes('btg')
+            ? 'batang'
+            : 'bungkus';
+        if (rowSatuan === 'bungkus' && matched.stok <= 0) {
+          return {
+            valid: false,
+            error: 'Stok bungkus utuh habis, pilih satuan batang.',
+          };
+        }
+        const totalBatangReq = requestedBatangPerBarang.get(matched.id) ?? qty;
+        if (totalBatangReq > totalBatangAvailable) {
+          return {
+            valid: false,
+            error: `Total (${formatAngka(totalBatangReq)} btg) melebihi stok (${formatStokRokokDisplay(matched)}).`,
+          };
+        }
+        return { valid: true, error: null };
       }
       const totalRequested = requestedPerBarang.get(matched.id) ?? qty;
       if (totalRequested > matched.stok) {
@@ -458,19 +559,31 @@ export function VoiceKasirPanel({
       return;
     }
 
-    const aggregated = new Map<string, number>();
+    const aggregated = new Map<
+      string,
+      { barangId: string; jumlah: number; satuan?: SaleSatuanType }
+    >();
     for (const row of reviewRows) {
       const qty = parsePositiveInt(row.jumlahRaw);
       if (!row.barangId || qty === null) continue;
-      aggregated.set(row.barangId, (aggregated.get(row.barangId) ?? 0) + qty);
+      const matched = itemMap.get(row.barangId);
+      const isEceran = Boolean(matched?.eceranConfig);
+      const satuan: SaleSatuanType | undefined = isEceran
+        ? row.satuan.toLowerCase().includes('batang') ||
+          row.satuan.toLowerCase().includes('btg')
+          ? 'batang'
+          : 'bungkus'
+        : undefined;
+      const aggKey = `${row.barangId}::${satuan ?? 'default'}`;
+      const existing = aggregated.get(aggKey);
+      aggregated.set(aggKey, {
+        barangId: row.barangId,
+        jumlah: (existing?.jumlah ?? 0) + qty,
+        ...(satuan ? { satuan } : {}),
+      });
     }
 
-    const entries: ApprovedVoiceEntry[] = Array.from(aggregated.entries()).map(
-      ([barangId, jumlah]) => ({
-        barangId,
-        jumlah,
-      })
-    );
+    const entries: ApprovedVoiceEntry[] = Array.from(aggregated.values());
 
     if (entries.length === 0) return;
 
@@ -629,6 +742,12 @@ export function VoiceKasirPanel({
                 <tbody className="divide-y divide-slate-100">
                   {reviewRows.map((row, index) => {
                     const validation = rowValidations[index];
+                    const matched = row.barangId ? itemMap.get(row.barangId) : undefined;
+                    const rowSatuan: SaleSatuanType =
+                      row.satuan.toLowerCase().includes('batang') ||
+                      row.satuan.toLowerCase().includes('btg')
+                        ? 'batang'
+                        : 'bungkus';
                     return (
                       <tr key={row.localId} className="align-top">
                         <td className="px-3.5 py-2.5">
@@ -651,19 +770,22 @@ export function VoiceKasirPanel({
                             }`}
                           >
                             <option value="">-- Pilih barang yang sesuai --</option>
-                            {items.map((item) => (
-                              <option
-                                key={item.id}
-                                value={item.id}
-                                disabled={item.stok <= 0}
-                              >
-                                {item.nama} (
-                                {item.stok <= 0
-                                  ? 'Stok Habis'
-                                  : `Stok: ${formatAngka(item.stok)}`}
-                                )
-                              </option>
-                            ))}
+                            {items.map((item) => {
+                              const totalBatang = getTotalBatang(item);
+                              return (
+                                <option
+                                  key={item.id}
+                                  value={item.id}
+                                  disabled={totalBatang <= 0}
+                                >
+                                  {item.nama} (
+                                  {totalBatang <= 0
+                                    ? 'Stok Habis'
+                                    : `Stok: ${formatStokRokokDisplay(item)}`}
+                                  )
+                                </option>
+                              );
+                            })}
                           </select>
                           {validation && !validation.valid && validation.error && (
                             <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-red-600">
@@ -691,7 +813,26 @@ export function VoiceKasirPanel({
                               aria-label={`Jumlah terjual ${row.namaTerdeteksi}`}
                               className="h-9 w-20 rounded-lg border border-slate-200 bg-white px-2 text-center font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
                             />
-                            <span className="text-xs text-slate-500">{row.satuan}</span>
+                            {matched?.eceranConfig ? (
+                              <select
+                                value={rowSatuan}
+                                onChange={(e) =>
+                                  handleRowSatuanChange(
+                                    row.localId,
+                                    e.target.value as SaleSatuanType
+                                  )
+                                }
+                                aria-label={`Satuan terjual ${row.namaTerdeteksi}`}
+                                className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                              >
+                                <option value="batang">batang</option>
+                                <option value="bungkus" disabled={matched.stok <= 0}>
+                                  bungkus
+                                </option>
+                              </select>
+                            ) : (
+                              <span className="text-xs text-slate-500">{row.satuan}</span>
+                            )}
                           </div>
                         </td>
 

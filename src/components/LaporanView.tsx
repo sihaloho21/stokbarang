@@ -2,29 +2,123 @@ import { ArrowRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   PenjualanItem,
+  RingkasanBulanan,
+  decodeSaleCatatan,
   formatAngka,
+  formatNamaBulan,
   formatRupiah,
+  formatSaleQtyDisplay,
   formatTanggalJam,
   getMonthKeyFromIso,
   hitungLaporanBulanan,
   hitungRincianProdukBulan,
 } from '../types/inventory';
+import { BiayaOperasionalItem } from '../types/operasional';
+import { PenggajianItem, formatTanggalSingkat } from '../types/payroll';
 
 interface LaporanViewProps {
   sales: PenjualanItem[];
+  penggajian?: PenggajianItem[];
+  biayaOperasional?: BiayaOperasionalItem[];
   onNavigateToKasir: () => void;
 }
 
-export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
+export function LaporanView({
+  sales,
+  penggajian = [],
+  biayaOperasional = [],
+  onNavigateToKasir,
+}: LaporanViewProps) {
   const [periodFilter, setPeriodFilter] = useState<'semua' | 'bulan-lewat'>('semua');
   const [selectedYear, setSelectedYear] = useState<string>('semua');
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
 
-  const allMonths = useMemo(() => hitungLaporanBulanan(sales), [sales]);
+  const salesMonths = useMemo(() => hitungLaporanBulanan(sales), [sales]);
+
+  const paidPayrollByMonth = useMemo(() => {
+    const map = new Map<string, { total: number; bonus: number; count: number }>();
+    for (const rec of penggajian) {
+      if (rec.status !== 'dibayar') continue;
+      const existing = map.get(rec.periode) ?? { total: 0, bonus: 0, count: 0 };
+      map.set(rec.periode, {
+        total: existing.total + rec.totalGaji,
+        bonus: existing.bonus + rec.bonus,
+        count: existing.count + 1,
+      });
+    }
+    return map;
+  }, [penggajian]);
+
+  const operasionalByMonth = useMemo(() => {
+    const map = new Map<
+      string,
+      { total: number; count: number; items: BiayaOperasionalItem[] }
+    >();
+    for (const rec of biayaOperasional) {
+      const existing = map.get(rec.periode) ?? { total: 0, count: 0, items: [] };
+      existing.total += rec.jumlah;
+      existing.count += 1;
+      existing.items.push(rec);
+      map.set(rec.periode, existing);
+    }
+    for (const entry of map.values()) {
+      entry.items.sort(
+        (a, b) =>
+          b.tanggal.localeCompare(a.tanggal) ||
+          b.createdAtIso.localeCompare(a.createdAtIso)
+      );
+    }
+    return map;
+  }, [biayaOperasional]);
+
+  const allMonths = useMemo(() => {
+    const map = new Map<string, RingkasanBulanan>(
+      salesMonths.map((month) => [month.monthKey, month])
+    );
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1;
+
+    const extraMonthKeys = new Set<string>([
+      ...paidPayrollByMonth.keys(),
+      ...operasionalByMonth.keys(),
+    ]);
+
+    for (const monthKey of extraMonthKeys) {
+      if (map.has(monthKey)) continue;
+      const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+      if (!match) continue;
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      if (!Number.isFinite(year) || month < 1 || month > 12) continue;
+
+      const isCurrentMonth = year === currentYear && month === currentMonth;
+      const isPastMonth =
+        year < currentYear || (year === currentYear && month < currentMonth);
+
+      map.set(monthKey, {
+        monthKey,
+        year,
+        month,
+        label: formatNamaBulan(year, month),
+        isCurrentMonth,
+        isPastMonth,
+        totalTransaksi: 0,
+        totalUnitTerjual: 0,
+        totalPemasukan: 0,
+        totalModal: 0,
+        totalKeuntungan: 0,
+      });
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      b.monthKey.localeCompare(a.monthKey)
+    );
+  }, [salesMonths, paidPayrollByMonth, operasionalByMonth]);
 
   const availableYears = useMemo(() => {
-    const years = Array.from(new Set(allMonths.map((m) => m.year))).sort((a, b) => b - a);
-    return years;
+    const yearSet = new Set<number>(allMonths.map((m) => m.year));
+    return Array.from(yearSet).sort((a, b) => b - a);
   }, [allMonths]);
 
   const filteredMonths = useMemo(() => {
@@ -62,7 +156,7 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
       totalKeuntungan += m.totalKeuntungan;
       totalUnit += m.totalUnitTerjual;
       totalTransaksi += m.totalTransaksi;
-      if (m.isPastMonth) {
+      if (m.isPastMonth && m.totalTransaksi > 0) {
         totalPenghasilanBulanLewat += m.totalKeuntungan;
         jumlahBulanLewat += 1;
       }
@@ -83,6 +177,49 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
     () => filteredMonths.find((m) => m.monthKey === selectedMonthKey) ?? null,
     [filteredMonths, selectedMonthKey]
   );
+
+  const payrollTotals = useMemo(() => {
+    let totalDibayar = 0;
+    let totalBonusDibayar = 0;
+    let jumlahSlipDibayar = 0;
+    for (const rec of penggajian) {
+      if (rec.status !== 'dibayar') continue;
+      if (selectedYear !== 'semua' && rec.periode.slice(0, 4) !== selectedYear) continue;
+      totalDibayar += rec.totalGaji;
+      totalBonusDibayar += rec.bonus;
+      jumlahSlipDibayar += 1;
+    }
+    return {
+      totalDibayar,
+      totalBonusDibayar,
+      jumlahSlipDibayar,
+    };
+  }, [penggajian, selectedYear]);
+
+  const operasionalTotals = useMemo(() => {
+    let totalBiaya = 0;
+    let jumlahCatatan = 0;
+    for (const rec of biayaOperasional) {
+      if (selectedYear !== 'semua' && rec.periode.slice(0, 4) !== selectedYear) continue;
+      totalBiaya += rec.jumlah;
+      jumlahCatatan += 1;
+    }
+    return {
+      totalBiaya,
+      jumlahCatatan,
+    };
+  }, [biayaOperasional, selectedYear]);
+
+  const estimasiLabaBersihToko =
+    overallTotals.totalKeuntungan - payrollTotals.totalDibayar - operasionalTotals.totalBiaya;
+
+  const activeMonthPayroll = activeMonth
+    ? paidPayrollByMonth.get(activeMonth.monthKey) ?? null
+    : null;
+
+  const activeMonthOperasional = activeMonth
+    ? operasionalByMonth.get(activeMonth.monthKey) ?? null
+    : null;
 
   const activeMonthProducts = useMemo(() => {
     if (!activeMonth) return [];
@@ -198,6 +335,69 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
             </p>
           </div>
         </div>
+
+        {(payrollTotals.jumlahSlipDibayar > 0 || operasionalTotals.jumlahCatatan > 0) && (
+          <div className="mt-4 grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
+            <div>
+              <p className="text-xs font-medium text-slate-500">
+                Gaji &amp; Bonus Dibayar
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-semibold tracking-tight text-slate-900 tabular-nums">
+                {formatRupiah(payrollTotals.totalDibayar)}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                <span className="font-mono font-medium text-slate-700 tabular-nums">
+                  {formatAngka(payrollTotals.jumlahSlipDibayar)}
+                </span>{' '}
+                slip dibayar
+                {payrollTotals.totalBonusDibayar > 0 && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    Bonus{' '}
+                    <span className="font-mono font-medium text-emerald-700 tabular-nums">
+                      {formatRupiah(payrollTotals.totalBonusDibayar)}
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="sm:border-l sm:border-slate-200 sm:pl-5">
+              <p className="text-xs font-medium text-slate-500">
+                Biaya Operasional Toko
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-semibold tracking-tight text-slate-900 tabular-nums">
+                {formatRupiah(operasionalTotals.totalBiaya)}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                <span className="font-mono font-medium text-slate-700 tabular-nums">
+                  {formatAngka(operasionalTotals.jumlahCatatan)}
+                </span>{' '}
+                catatan pengeluaran operasional
+              </p>
+            </div>
+
+            <div className="sm:border-l sm:border-slate-200 sm:pl-5">
+              <p className="text-xs font-medium text-slate-500">
+                Estimasi Laba Bersih Toko
+              </p>
+              <p
+                className={`mt-1.5 font-mono text-xl font-semibold tracking-tight tabular-nums ${
+                  estimasiLabaBersihToko > 0
+                    ? 'text-emerald-700'
+                    : estimasiLabaBersihToko < 0
+                      ? 'text-red-600'
+                      : 'text-slate-900'
+                }`}
+              >
+                {formatRupiah(estimasiLabaBersihToko)}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Keuntungan penjualan − gaji dibayar − biaya operasional
+              </p>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Tabel Riwayat Penghasilan Bulanan */}
@@ -241,7 +441,7 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
           </div>
         </div>
 
-        {sales.length === 0 ? (
+        {allMonths.length === 0 ? (
           <div className="px-6 py-14 text-center">
             <p className="text-sm font-medium text-slate-900">
               Belum ada riwayat penghasilan bulanan
@@ -415,6 +615,49 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
                   {formatRupiah(activeMonth.totalKeuntungan)}
                 </span>
               </span>
+              {activeMonthPayroll && activeMonthPayroll.total > 0 && (
+                <span className="text-slate-600">
+                  Gaji Dibayar:{' '}
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {formatRupiah(activeMonthPayroll.total)}
+                  </span>
+                </span>
+              )}
+              {activeMonthOperasional && activeMonthOperasional.total > 0 && (
+                <span className="text-slate-600">
+                  Biaya Operasional:{' '}
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {formatRupiah(activeMonthOperasional.total)}
+                  </span>
+                </span>
+              )}
+              {((activeMonthPayroll && activeMonthPayroll.total > 0) ||
+                (activeMonthOperasional && activeMonthOperasional.total > 0)) && (
+                <span className="text-slate-600">
+                  Laba Bersih:{' '}
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      activeMonth.totalKeuntungan -
+                        (activeMonthPayroll?.total ?? 0) -
+                        (activeMonthOperasional?.total ?? 0) >
+                      0
+                        ? 'text-emerald-700'
+                        : activeMonth.totalKeuntungan -
+                              (activeMonthPayroll?.total ?? 0) -
+                              (activeMonthOperasional?.total ?? 0) <
+                            0
+                          ? 'text-red-600'
+                          : 'text-slate-900'
+                    }`}
+                  >
+                    {formatRupiah(
+                      activeMonth.totalKeuntungan -
+                        (activeMonthPayroll?.total ?? 0) -
+                        (activeMonthOperasional?.total ?? 0)
+                    )}
+                  </span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -427,47 +670,53 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
                 </h3>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-600">
-                      <th scope="col" className="px-5 py-2.5 font-medium">
-                        Nama Barang
-                      </th>
-                      <th scope="col" className="px-3 py-2.5 text-right font-medium">
-                        Unit
-                      </th>
-                      <th scope="col" className="px-5 py-2.5 text-right font-medium">
-                        Keuntungan
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {activeMonthProducts.map((prod) => (
-                      <tr key={prod.namaBarang} className="hover:bg-slate-50/80">
-                        <td className="px-5 py-2.5 font-medium text-slate-900">
-                          <div>{prod.namaBarang}</div>
-                          <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-                            Omzet: {formatRupiah(prod.totalPemasukan)}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums">
-                          {formatAngka(prod.totalUnit)}
-                        </td>
-                        <td
-                          className={`px-5 py-2.5 text-right font-mono font-semibold tabular-nums ${
-                            prod.totalKeuntungan > 0
-                              ? 'text-emerald-700'
-                              : prod.totalKeuntungan < 0
-                                ? 'text-red-600'
-                                : 'text-slate-700'
-                          }`}
-                        >
-                          {formatRupiah(prod.totalKeuntungan)}
-                        </td>
+                {activeMonthProducts.length === 0 ? (
+                  <p className="px-5 py-8 text-center text-xs text-slate-500">
+                    Belum ada penjualan barang pada periode ini.
+                  </p>
+                ) : (
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-600">
+                        <th scope="col" className="px-5 py-2.5 font-medium">
+                          Nama Barang
+                        </th>
+                        <th scope="col" className="px-3 py-2.5 text-right font-medium">
+                          Unit
+                        </th>
+                        <th scope="col" className="px-5 py-2.5 text-right font-medium">
+                          Keuntungan
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeMonthProducts.map((prod) => (
+                        <tr key={prod.namaBarang} className="hover:bg-slate-50/80">
+                          <td className="px-5 py-2.5 font-medium text-slate-900">
+                            <div>{prod.namaBarang}</div>
+                            <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                              Omzet: {formatRupiah(prod.totalPemasukan)}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                            {prod.unitLabel}
+                          </td>
+                          <td
+                            className={`px-5 py-2.5 text-right font-mono font-semibold tabular-nums ${
+                              prod.totalKeuntungan > 0
+                                ? 'text-emerald-700'
+                                : prod.totalKeuntungan < 0
+                                  ? 'text-red-600'
+                                  : 'text-slate-700'
+                            }`}
+                          >
+                            {formatRupiah(prod.totalKeuntungan)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </div>
 
@@ -479,56 +728,121 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
                 </h3>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[460px] border-collapse text-left text-xs">
+                {activeMonthTransactions.length === 0 ? (
+                  <p className="px-5 py-8 text-center text-xs text-slate-500">
+                    Belum ada catatan penjualan pada periode ini.
+                  </p>
+                ) : (
+                  <table className="w-full min-w-[460px] border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-600">
+                        <th scope="col" className="px-5 py-2.5 font-medium">
+                          Tanggal
+                        </th>
+                        <th scope="col" className="px-3 py-2.5 font-medium">
+                          Barang
+                        </th>
+                        <th scope="col" className="px-3 py-2.5 text-right font-medium">
+                          Jumlah
+                        </th>
+                        <th scope="col" className="px-3 py-2.5 text-right font-medium">
+                          Pemasukan
+                        </th>
+                        <th scope="col" className="px-5 py-2.5 text-right font-medium">
+                          Keuntungan
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeMonthTransactions.map((sale) => {
+                        const cleanCatatan = decodeSaleCatatan(sale.catatan).cleanCatatan;
+                        return (
+                          <tr key={sale.id} className="hover:bg-slate-50/80">
+                            <td className="px-5 py-2.5 font-mono whitespace-nowrap text-slate-500 tabular-nums">
+                              {formatTanggalJam(sale.tanggal)}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="font-medium text-slate-900">{sale.namaBarang}</div>
+                              {cleanCatatan && (
+                                <div className="mt-0.5 text-[11px] text-slate-500">
+                                  {cleanCatatan}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                              {formatSaleQtyDisplay(sale)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums">
+                              {formatRupiah(sale.totalPenjualan)}
+                            </td>
+                            <td
+                              className={`px-5 py-2.5 text-right font-mono font-semibold tabular-nums ${
+                                sale.totalKeuntungan > 0
+                                  ? 'text-emerald-700'
+                                  : sale.totalKeuntungan < 0
+                                    ? 'text-red-600'
+                                    : 'text-slate-700'
+                              }`}
+                            >
+                              {formatRupiah(sale.totalKeuntungan)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {activeMonthOperasional && activeMonthOperasional.items.length > 0 && (
+            <div className="border-t border-slate-200">
+              <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
+                <h3 className="text-xs font-semibold text-slate-700">
+                  Rincian Biaya Operasional ({activeMonthOperasional.count})
+                </h3>
+                <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                  Total: {formatRupiah(activeMonthOperasional.total)}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[520px] border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-600">
                       <th scope="col" className="px-5 py-2.5 font-medium">
                         Tanggal
                       </th>
                       <th scope="col" className="px-3 py-2.5 font-medium">
-                        Barang
+                        Keperluan
                       </th>
-                      <th scope="col" className="px-3 py-2.5 text-right font-medium">
-                        Jumlah
-                      </th>
-                      <th scope="col" className="px-3 py-2.5 text-right font-medium">
-                        Pemasukan
+                      <th scope="col" className="px-3 py-2.5 font-medium">
+                        Kategori
                       </th>
                       <th scope="col" className="px-5 py-2.5 text-right font-medium">
-                        Keuntungan
+                        Nominal
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {activeMonthTransactions.map((sale) => (
-                      <tr key={sale.id} className="hover:bg-slate-50/80">
+                    {activeMonthOperasional.items.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50/80">
                         <td className="px-5 py-2.5 font-mono whitespace-nowrap text-slate-500 tabular-nums">
-                          {formatTanggalJam(sale.tanggal)}
+                          {formatTanggalSingkat(item.tanggal)}
                         </td>
                         <td className="px-3 py-2.5">
-                          <div className="font-medium text-slate-900">{sale.namaBarang}</div>
-                          {sale.catatan && (
+                          <div className="font-medium text-slate-900">{item.nama}</div>
+                          {item.catatan && (
                             <div className="mt-0.5 text-[11px] text-slate-500">
-                              {sale.catatan}
+                              {item.catatan}
                             </div>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums">
-                          {formatAngka(sale.jumlah)}
+                        <td className="px-3 py-2.5 whitespace-nowrap text-slate-700">
+                          {item.kategori}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums">
-                          {formatRupiah(sale.totalPenjualan)}
-                        </td>
-                        <td
-                          className={`px-5 py-2.5 text-right font-mono font-semibold tabular-nums ${
-                            sale.totalKeuntungan > 0
-                              ? 'text-emerald-700'
-                              : sale.totalKeuntungan < 0
-                                ? 'text-red-600'
-                                : 'text-slate-700'
-                          }`}
-                        >
-                          {formatRupiah(sale.totalKeuntungan)}
+                        <td className="px-5 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                          {formatRupiah(item.jumlah)}
                         </td>
                       </tr>
                     ))}
@@ -536,7 +850,7 @@ export function LaporanView({ sales, onNavigateToKasir }: LaporanViewProps) {
                 </table>
               </div>
             </div>
-          </div>
+          )}
         </section>
       )}
     </div>

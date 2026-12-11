@@ -1,6 +1,6 @@
 import { AlertTriangle, X } from 'lucide-react';
 import { useEffect } from 'react';
-import { BarangItem, formatAngka } from '../types/inventory';
+import { BarangItem, formatStokRokokDisplay } from '../types/inventory';
 
 interface DeleteConfirmModalProps {
   item: BarangItem | null;
@@ -64,7 +64,7 @@ export function DeleteConfirmModal({
             Apakah Anda yakin ingin menghapus barang{' '}
             <span className="font-semibold text-slate-900">&ldquo;{item.nama}&rdquo;</span> (stok{' '}
             <span className="font-mono font-medium text-slate-900 tabular-nums">
-              {formatAngka(item.stok)}
+              {formatStokRokokDisplay(item)}
             </span>
             )? Tindakan ini tidak dapat dibatalkan.
           </p>

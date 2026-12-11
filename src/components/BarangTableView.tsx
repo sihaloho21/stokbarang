@@ -1,27 +1,44 @@
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowRight,
+  Bell,
+  Check,
+  CheckCircle2,
   ClipboardList,
+  Copy,
   History,
   Lock,
   Pencil,
   Plus,
   Search,
+  Settings2,
   ShieldCheck,
   ShoppingCart,
   Tag,
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarangItem,
   CreateDraftBelanjaItemPayload,
   DraftBelanja,
   DraftBelanjaItem,
   JejakWacItem,
+  MAX_LOW_STOCK_THRESHOLD,
+  MIN_LOW_STOCK_THRESHOLD,
+  MIN_PRODUCT_ALERT_THRESHOLD,
   formatAngka,
+  formatEceranRateSummary,
   formatRupiah,
+  formatStokRokokDisplay,
   formatTanggalJam,
+  getBarangLowStockStatus,
+  getEffectiveLowStockThreshold,
+  getEffectiveStokBungkus,
+  getTotalBatang,
+  hitungPeringatanStok,
   hitungSelisihHarga,
 } from '../types/inventory';
 import { BelanjaGrosirModal } from './BelanjaGrosirModal';
@@ -33,9 +50,18 @@ interface BarangTableViewProps {
   items: BarangItem[];
   drafts: DraftBelanja[];
   wacLogs: JejakWacItem[];
+  lowStockThreshold: number;
+  stockAlertOnly: boolean;
+  isUpdatingThreshold?: boolean;
   searchQuery: string;
   isSubmitting: boolean;
   onSearchChange: (value: string) => void;
+  onToggleStockAlertOnly: (next: boolean) => void;
+  onUpdateLowStockThreshold: (threshold: number) => Promise<boolean> | boolean;
+  onUpdateBarangBatasAlert?: (
+    barangId: string,
+    batasAlert: number | null
+  ) => Promise<boolean> | boolean;
   onOpenAddModal: () => void;
   onOpenEditModal: (item: BarangItem) => void;
   onOpenKoreksiHpp: (item: BarangItem) => void;
@@ -60,14 +86,46 @@ interface BarangTableViewProps {
 
 const UNTAGGED_FILTER = '__untagged__';
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to execCommand below
+    }
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function BarangTableView({
   uid,
   items,
   drafts,
   wacLogs,
+  lowStockThreshold,
+  stockAlertOnly,
+  isUpdatingThreshold = false,
   searchQuery,
   isSubmitting,
   onSearchChange,
+  onToggleStockAlertOnly,
+  onUpdateLowStockThreshold,
+  onUpdateBarangBatasAlert,
   onOpenAddModal,
   onOpenEditModal,
   onOpenKoreksiHpp,
@@ -84,7 +142,38 @@ export function BarangTableView({
   const [isJejakWacOpen, setIsJejakWacOpen] = useState(false);
   const [draftTab, setDraftTab] = useState<'draft' | 'selesai'>('draft');
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [isEditingThreshold, setIsEditingThreshold] = useState(false);
+  const [thresholdInput, setThresholdInput] = useState(String(lowStockThreshold));
+  const [thresholdError, setThresholdError] = useState<string | null>(null);
+  const [editingItemAlertId, setEditingItemAlertId] = useState<string | null>(null);
+  const [itemAlertInput, setItemAlertInput] = useState('');
+  const [itemAlertError, setItemAlertError] = useState<string | null>(null);
+  const [savingItemAlertId, setSavingItemAlertId] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const selectAllRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isEditingThreshold) {
+      setThresholdInput(String(lowStockThreshold));
+    }
+  }, [lowStockThreshold, isEditingThreshold]);
+
+  useEffect(() => {
+    setCopyStatus('idle');
+  }, [selectedIds]);
+
+  useEffect(() => {
+    if (copyStatus === 'idle') return;
+    const timer = window.setTimeout(() => {
+      setCopyStatus('idle');
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
+
+  const lowStockSummary = useMemo(
+    () => hitungPeringatanStok(items, lowStockThreshold),
+    [items, lowStockThreshold]
+  );
 
   const tagSummary = useMemo(() => {
     const map = new Map<string, { label: string; count: number }>();
@@ -132,7 +221,13 @@ export function BarangTableView({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredItems = useMemo(() => {
-    return items.filter((item) => {
+    const base = items.filter((item) => {
+      if (
+        stockAlertOnly &&
+        getBarangLowStockStatus(item, lowStockThreshold) === 'aman'
+      ) {
+        return false;
+      }
       if (selectedTag === UNTAGGED_FILTER && item.tags.length > 0) {
         return false;
       }
@@ -150,7 +245,17 @@ export function BarangTableView({
         item.tags.some((tag) => tag.toLowerCase().includes(normalizedQuery))
       );
     });
-  }, [items, normalizedQuery, selectedTag]);
+
+    if (stockAlertOnly) {
+      return [...base].sort(
+        (a, b) =>
+          getEffectiveStokBungkus(a) - getEffectiveStokBungkus(b) ||
+          a.nama.localeCompare(b.nama, 'id-ID')
+      );
+    }
+
+    return base;
+  }, [items, normalizedQuery, selectedTag, stockAlertOnly, lowStockThreshold]);
 
   const selectedTagLabel = useMemo(() => {
     if (!selectedTag) return '';
@@ -158,7 +263,7 @@ export function BarangTableView({
     return tagSummary.tags.find((t) => t.key === selectedTag)?.label ?? '';
   }, [selectedTag, tagSummary.tags]);
 
-  const hasActiveFilter = Boolean(normalizedQuery || selectedTag);
+  const hasActiveFilter = Boolean(normalizedQuery || selectedTag || stockAlertOnly);
 
   // Bersihkan ID terpilih apabila ada barang yang dihapus dari daftar utama
   useEffect(() => {
@@ -248,8 +353,283 @@ export function BarangTableView({
     return ok;
   }
 
+  async function handleSaveThreshold(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const parsed = Number(thresholdInput.trim());
+    if (
+      !thresholdInput.trim() ||
+      !Number.isFinite(parsed) ||
+      !Number.isInteger(parsed) ||
+      parsed < MIN_LOW_STOCK_THRESHOLD ||
+      parsed > MAX_LOW_STOCK_THRESHOLD
+    ) {
+      setThresholdError(
+        `Masukkan bilangan bulat ${MIN_LOW_STOCK_THRESHOLD}–${formatAngka(MAX_LOW_STOCK_THRESHOLD)}.`
+      );
+      return;
+    }
+
+    setThresholdError(null);
+    const ok = await onUpdateLowStockThreshold(parsed);
+    if (ok) {
+      setIsEditingThreshold(false);
+    }
+  }
+
+  async function handleSaveItemAlert(event: FormEvent<HTMLFormElement>, item: BarangItem) {
+    event.preventDefault();
+    if (!onUpdateBarangBatasAlert) return;
+
+    const trimmed = itemAlertInput.trim();
+    let nextValue: number | null = null;
+    if (trimmed !== '') {
+      const parsed = Number(trimmed);
+      if (
+        !Number.isFinite(parsed) ||
+        !Number.isInteger(parsed) ||
+        parsed < MIN_PRODUCT_ALERT_THRESHOLD ||
+        parsed > MAX_LOW_STOCK_THRESHOLD
+      ) {
+        setItemAlertError(
+          `Isi ${MIN_PRODUCT_ALERT_THRESHOLD}–${formatAngka(MAX_LOW_STOCK_THRESHOLD)} atau kosongkan.`
+        );
+        return;
+      }
+      nextValue = parsed;
+    }
+
+    setItemAlertError(null);
+    setSavingItemAlertId(item.id);
+    try {
+      const ok = await onUpdateBarangBatasAlert(item.id, nextValue);
+      if (ok) {
+        setEditingItemAlertId(null);
+      }
+    } finally {
+      setSavingItemAlertId(null);
+    }
+  }
+
+  async function handleResetItemAlert(barangId: string) {
+    if (!onUpdateBarangBatasAlert) return;
+    setItemAlertError(null);
+    setSavingItemAlertId(barangId);
+    try {
+      const ok = await onUpdateBarangBatasAlert(barangId, null);
+      if (ok) {
+        setEditingItemAlertId(null);
+      }
+    } finally {
+      setSavingItemAlertId(null);
+    }
+  }
+
+  function handleSelectAlertItemsForBelanja() {
+    if (lowStockSummary.alertItems.length === 0) return;
+    setSelectedIds(lowStockSummary.alertItems.map((item) => item.id));
+    setIsBelanjaModalOpen(true);
+  }
+
+  async function handleCopySelectedNamaStok() {
+    if (selectedItems.length === 0) return;
+    const text = selectedItems
+      .map((item) => `${item.nama} | Sisa Stok: ${formatStokRokokDisplay(item)}`)
+      .join('\n');
+    const ok = await copyTextToClipboard(text);
+    setCopyStatus(ok ? 'copied' : 'error');
+  }
+
+  function renderThresholdControl() {
+    if (!isEditingThreshold) {
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            setThresholdInput(String(lowStockThreshold));
+            setThresholdError(null);
+            setIsEditingThreshold(true);
+          }}
+          className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+        >
+          <Settings2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+          <span>
+            Batas Alert: <strong className="font-mono tabular-nums">{formatAngka(lowStockThreshold)}</strong> unit
+          </span>
+        </button>
+      );
+    }
+
+    return (
+      <form onSubmit={handleSaveThreshold} className="flex flex-wrap items-center gap-2">
+        <label htmlFor="barang-low-stock-threshold" className="text-xs font-medium text-slate-700">
+          Batas ≤
+        </label>
+        <input
+          id="barang-low-stock-threshold"
+          type="number"
+          min={MIN_LOW_STOCK_THRESHOLD}
+          max={MAX_LOW_STOCK_THRESHOLD}
+          step={1}
+          disabled={isUpdatingThreshold}
+          value={thresholdInput}
+          onChange={(e) => {
+            setThresholdInput(e.target.value);
+            if (thresholdError) setThresholdError(null);
+          }}
+          className="min-h-[38px] w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-right font-mono text-sm font-medium text-slate-900 tabular-nums focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+        />
+        <span className="text-xs text-slate-600">unit</span>
+        <button
+          type="submit"
+          disabled={isUpdatingThreshold}
+          className="inline-flex min-h-[38px] items-center justify-center rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:bg-emerald-400"
+        >
+          {isUpdatingThreshold ? 'Menyimpan...' : 'Simpan'}
+        </button>
+        <button
+          type="button"
+          disabled={isUpdatingThreshold}
+          onClick={() => {
+            setIsEditingThreshold(false);
+            setThresholdError(null);
+            setThresholdInput(String(lowStockThreshold));
+          }}
+          className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+        >
+          Batal
+        </button>
+        {thresholdError && (
+          <p role="alert" className="w-full text-xs font-medium text-red-600">
+            {thresholdError}
+          </p>
+        )}
+      </form>
+    );
+  }
+
+  const hasOutOfStock = lowStockSummary.outOfStockItems.length > 0;
+  const hasAlerts = lowStockSummary.alertItems.length > 0;
+
   return (
     <div className="space-y-6">
+      {items.length > 0 && hasAlerts && (
+        <section
+          aria-labelledby="barang-alert-heading"
+          className={`rounded-xl border px-5 py-4 ${
+            hasOutOfStock
+              ? 'border-red-200 bg-red-50/55'
+              : 'border-amber-200 bg-amber-50/65'
+          }`}
+        >
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div
+                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                  hasOutOfStock
+                    ? 'bg-red-100 text-red-700'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {hasOutOfStock ? (
+                  <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                )}
+              </div>
+              <div>
+                <h2 id="barang-alert-heading" className="text-sm font-semibold text-slate-900">
+                  Peringatan Stok Menipis &amp; Habis
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-700">
+                  {lowStockSummary.outOfStockItems.length > 0 && (
+                    <span className="font-semibold text-red-700">
+                      <span className="font-mono tabular-nums">
+                        {formatAngka(lowStockSummary.outOfStockItems.length)}
+                      </span>{' '}
+                      produk habis
+                    </span>
+                  )}
+                  {lowStockSummary.outOfStockItems.length > 0 &&
+                    lowStockSummary.lowStockItems.length > 0 && (
+                      <span aria-hidden="true"> · </span>
+                    )}
+                  {lowStockSummary.lowStockItems.length > 0 && (
+                    <span className="font-semibold text-amber-800">
+                      <span className="font-mono tabular-nums">
+                        {formatAngka(lowStockSummary.lowStockItems.length)}
+                      </span>{' '}
+                      {lowStockSummary.hasCustomAlertItems ? (
+                        <>
+                          produk sisa sedikit (default ≤{' '}
+                          <span className="font-mono tabular-nums">
+                            {formatAngka(lowStockSummary.threshold)}
+                          </span>{' '}
+                          / batas per produk)
+                        </>
+                      ) : (
+                        <>
+                          produk sisa ≤{' '}
+                          <span className="font-mono tabular-nums">
+                            {formatAngka(lowStockSummary.threshold)}
+                          </span>{' '}
+                          unit
+                        </>
+                      )}
+                    </span>
+                  )}
+                  <span aria-hidden="true"> · </span>
+                  <span>Atur batas alert per produk langsung di kolom Stok atau pilih untuk belanja grosir.</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {renderThresholdControl()}
+              <button
+                type="button"
+                onClick={() => onToggleStockAlertOnly(!stockAlertOnly)}
+                aria-pressed={stockAlertOnly}
+                className={`inline-flex min-h-[38px] shrink-0 items-center justify-center whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
+                  stockAlertOnly
+                    ? 'border-amber-700 bg-amber-700 text-white hover:bg-amber-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {stockAlertOnly
+                  ? 'Tampilkan Semua Barang'
+                  : `Filter Stok Menipis (${formatAngka(lowStockSummary.alertItems.length)})`}
+              </button>
+              <button
+                type="button"
+                onClick={handleSelectAlertItemsForBelanja}
+                className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              >
+                <ShoppingCart className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Belanja Stok Menipis ({formatAngka(lowStockSummary.alertItems.length)})</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {items.length > 0 && !hasAlerts && (
+        <section
+          aria-label="Status batas peringatan stok"
+          className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-center gap-2.5 text-xs text-slate-600">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            <span>
+              Seluruh stok barang saat ini berada di atas batas alert
+              {lowStockSummary.hasCustomAlertItems
+                ? ` (default ${formatAngka(lowStockSummary.threshold)} unit & batas khusus per produk).`
+                : ` (${formatAngka(lowStockSummary.threshold)} unit).`}
+            </span>
+          </div>
+          <div className="shrink-0">{renderThresholdControl()}</div>
+        </section>
+      )}
+
       {drafts.length > 0 && (
         <section
           aria-labelledby="draft-belanja-heading"
@@ -384,8 +764,12 @@ export function BarangTableView({
             <p className="mt-0.5 text-xs text-slate-500">
               {hasActiveFilter
                 ? `Menampilkan ${filteredItems.length} dari ${items.length} barang${
-                    selectedTagLabel ? ` · Tag: ${selectedTagLabel}` : ''
-                  }`
+                    stockAlertOnly
+                      ? lowStockSummary.hasCustomAlertItems
+                        ? ' · Stok Menipis & Habis (batas per produk / default)'
+                        : ` · Stok ≤ ${formatAngka(lowStockThreshold)} unit`
+                      : ''
+                  }${selectedTagLabel ? ` · Tag: ${selectedTagLabel}` : ''}`
                 : `Total ${items.length} jenis barang tersimpan`}
             </p>
           </div>
@@ -427,84 +811,116 @@ export function BarangTableView({
           </div>
         </div>
 
-        {items.length > 0 && tagSummary.tags.length > 0 && (
+        {items.length > 0 && (tagSummary.tags.length > 0 || hasAlerts || stockAlertOnly) && (
           <div
-            aria-label="Filter berdasarkan tag barang"
+            aria-label="Filter daftar barang"
             className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-5 py-3"
           >
-            <span className="mr-1 inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-              <Tag className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-              <span>Filter Tag:</span>
-            </span>
-
-            <button
-              type="button"
-              onClick={() => setSelectedTag('')}
-              aria-pressed={!selectedTag}
-              className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                !selectedTag
-                  ? 'border-emerald-600 bg-emerald-600 text-white'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>Semua</span>
-              <span
-                className={`font-mono text-[11px] tabular-nums ${
-                  !selectedTag ? 'text-emerald-100' : 'text-slate-400'
-                }`}
-              >
-                {formatAngka(items.length)}
-              </span>
-            </button>
-
-            {tagSummary.tags.map((tag) => {
-              const isActive = selectedTag === tag.key;
-              return (
+            {(hasAlerts || stockAlertOnly) && (
+              <>
                 <button
-                  key={tag.key}
                   type="button"
-                  onClick={() => setSelectedTag(isActive ? '' : tag.key)}
-                  aria-pressed={isActive}
+                  onClick={() => onToggleStockAlertOnly(!stockAlertOnly)}
+                  aria-pressed={stockAlertOnly}
                   className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    isActive
-                      ? 'border-emerald-600 bg-emerald-600 text-white'
-                      : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800'
+                    stockAlertOnly
+                      ? 'border-amber-700 bg-amber-700 text-white'
+                      : 'border-amber-300 bg-amber-50/70 text-amber-800 hover:bg-amber-100'
                   }`}
                 >
-                  <span>{tag.label}</span>
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Stok Menipis &amp; Habis</span>
                   <span
                     className={`font-mono text-[11px] tabular-nums ${
-                      isActive ? 'text-emerald-100' : 'text-slate-400'
+                      stockAlertOnly ? 'text-amber-100' : 'text-amber-700'
                     }`}
                   >
-                    {formatAngka(tag.count)}
+                    {formatAngka(lowStockSummary.alertItems.length)}
                   </span>
                 </button>
-              );
-            })}
+                {tagSummary.tags.length > 0 && (
+                  <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+                )}
+              </>
+            )}
 
-            {tagSummary.untaggedCount > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setSelectedTag(selectedTag === UNTAGGED_FILTER ? '' : UNTAGGED_FILTER)
-                }
-                aria-pressed={selectedTag === UNTAGGED_FILTER}
-                className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  selectedTag === UNTAGGED_FILTER
-                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                <span>Tanpa Tag</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    selectedTag === UNTAGGED_FILTER ? 'text-emerald-100' : 'text-slate-400'
+            {tagSummary.tags.length > 0 && (
+              <>
+                <span className="mr-1 inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                  <Tag className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                  <span>Filter Tag:</span>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedTag('')}
+                  aria-pressed={!selectedTag}
+                  className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    !selectedTag
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  {formatAngka(tagSummary.untaggedCount)}
-                </span>
-              </button>
+                  <span>Semua</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      !selectedTag ? 'text-emerald-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {formatAngka(items.length)}
+                  </span>
+                </button>
+
+                {tagSummary.tags.map((tag) => {
+                  const isActive = selectedTag === tag.key;
+                  return (
+                    <button
+                      key={tag.key}
+                      type="button"
+                      onClick={() => setSelectedTag(isActive ? '' : tag.key)}
+                      aria-pressed={isActive}
+                      className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        isActive
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800'
+                      }`}
+                    >
+                      <span>{tag.label}</span>
+                      <span
+                        className={`font-mono text-[11px] tabular-nums ${
+                          isActive ? 'text-emerald-100' : 'text-slate-400'
+                        }`}
+                      >
+                        {formatAngka(tag.count)}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {tagSummary.untaggedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedTag(selectedTag === UNTAGGED_FILTER ? '' : UNTAGGED_FILTER)
+                    }
+                    aria-pressed={selectedTag === UNTAGGED_FILTER}
+                    className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      selectedTag === UNTAGGED_FILTER
+                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>Tanpa Tag</span>
+                    <span
+                      className={`font-mono text-[11px] tabular-nums ${
+                        selectedTag === UNTAGGED_FILTER ? 'text-emerald-100' : 'text-slate-400'
+                      }`}
+                    >
+                      {formatAngka(tagSummary.untaggedCount)}
+                    </span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -515,18 +931,40 @@ export function BarangTableView({
               selectedItems.length > 0 ? 'bg-emerald-50/50' : 'bg-slate-50/50'
             }`}
           >
-            <p className="text-xs text-slate-600">
-              {selectedItems.length > 0 ? (
-                <>
-                  <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                    {formatAngka(selectedItems.length)}
-                  </span>{' '}
-                  barang dipilih untuk disusun ke daftar belanja grosir / supplier.
-                </>
-              ) : (
-                'Centang lebih dari satu barang pada tabel untuk menyusun daftar belanja ke grosir / supplier.'
+            <div className="space-y-1">
+              <p className="text-xs text-slate-600">
+                {selectedItems.length > 0 ? (
+                  <>
+                    <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                      {formatAngka(selectedItems.length)}
+                    </span>{' '}
+                    barang dipilih untuk disalin nama &amp; sisa stok atau disusun ke daftar belanja.
+                  </>
+                ) : (
+                  'Centang satu atau lebih barang pada tabel untuk menyalin nama & sisa stok atau menyusun daftar belanja.'
+                )}
+              </p>
+              {copyStatus === 'copied' && selectedItems.length > 0 && (
+                <p
+                  role="status"
+                  className="flex items-center gap-1.5 text-xs font-medium text-emerald-700"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {formatAngka(selectedItems.length)} nama barang beserta sisa stok berhasil disalin ke clipboard.
+                  </span>
+                </p>
               )}
-            </p>
+              {copyStatus === 'error' && (
+                <p
+                  role="alert"
+                  className="flex items-center gap-1.5 text-xs font-medium text-red-600"
+                >
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Browser memblokir akses clipboard. Coba lagi atau buka melalui Buat Daftar Belanja.</span>
+                </p>
+              )}
+            </div>
 
             {selectedItems.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
@@ -536,6 +974,26 @@ export function BarangTableView({
                   className="inline-flex min-h-[36px] items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
                 >
                   Bersihkan Pilihan
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopySelectedNamaStok}
+                  className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
+                    copyStatus === 'copied'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-300 bg-white text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-800'
+                  }`}
+                >
+                  {copyStatus === 'copied' ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  )}
+                  <span>
+                    {copyStatus === 'copied'
+                      ? 'Tersalin!'
+                      : `Salin Nama & Sisa Stok (${formatAngka(selectedItems.length)})`}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -569,13 +1027,23 @@ export function BarangTableView({
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="px-6 py-14 text-center">
-            <p className="text-sm font-medium text-slate-900">Barang tidak ditemukan</p>
+            <p className="text-sm font-medium text-slate-900">
+              {stockAlertOnly && !normalizedQuery && !selectedTagLabel
+                ? 'Tidak ada barang dengan stok menipis atau habis'
+                : 'Barang tidak ditemukan'}
+            </p>
             <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-              {normalizedQuery && selectedTagLabel
-                ? `Tidak ada barang dengan tag "${selectedTagLabel}" yang cocok dengan "${searchQuery.trim()}".`
-                : selectedTagLabel
-                  ? `Tidak ada barang yang memiliki tag "${selectedTagLabel}".`
-                  : `Tidak ada barang yang cocok dengan "${searchQuery.trim()}".`}
+              {stockAlertOnly && !normalizedQuery && !selectedTagLabel
+                ? lowStockSummary.hasCustomAlertItems
+                  ? 'Seluruh barang saat ini berada di atas batas alert masing-masing.'
+                  : `Seluruh barang saat ini memiliki stok di atas batas ${formatAngka(lowStockThreshold)} unit.`
+                : normalizedQuery && selectedTagLabel
+                  ? `Tidak ada barang dengan tag "${selectedTagLabel}" yang cocok dengan "${searchQuery.trim()}".`
+                  : selectedTagLabel
+                    ? `Tidak ada barang yang memiliki tag "${selectedTagLabel}".`
+                    : stockAlertOnly
+                      ? `Tidak ada barang stok menipis yang cocok dengan filter aktif.`
+                      : `Tidak ada barang yang cocok dengan "${searchQuery.trim()}".`}
             </p>
             <div className="mt-5">
               <button
@@ -583,10 +1051,11 @@ export function BarangTableView({
                 onClick={() => {
                   onSearchChange('');
                   setSelectedTag('');
+                  onToggleStockAlertOnly(false);
                 }}
                 className="inline-flex min-h-[40px] items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
               >
-                Reset Filter & Pencarian
+                Reset Filter &amp; Pencarian
               </button>
             </div>
           </div>
@@ -642,6 +1111,14 @@ export function BarangTableView({
                 {filteredItems.map((item, index) => {
                   const selisih = hitungSelisihHarga(item.hargaJual, item.hargaModal);
                   const isSelected = selectedIdSet.has(item.id);
+                  const stockStatus = getBarangLowStockStatus(item, lowStockThreshold);
+                  const effectiveThreshold = getEffectiveLowStockThreshold(
+                    item.batasAlert,
+                    lowStockThreshold
+                  );
+                  const hasCustomAlert = item.batasAlert !== null;
+                  const isEditingThisAlert = editingItemAlertId === item.id;
+                  const isSavingThisAlert = savingItemAlertId === item.id;
 
                   return (
                     <tr
@@ -649,7 +1126,11 @@ export function BarangTableView({
                       className={`transition-colors ${
                         isSelected
                           ? 'bg-emerald-50/40 hover:bg-emerald-50/70'
-                          : 'hover:bg-slate-50/80'
+                          : stockStatus === 'habis'
+                            ? 'bg-red-50/25 hover:bg-red-50/45'
+                            : stockStatus === 'menipis'
+                              ? 'bg-amber-50/25 hover:bg-amber-50/45'
+                              : 'hover:bg-slate-50/80'
                       }`}
                     >
                       <td className="px-4 py-3 text-center">
@@ -666,6 +1147,11 @@ export function BarangTableView({
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-slate-900">{item.nama}</div>
+                        {item.eceranConfig && (
+                          <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
+                            Ecer: {formatEceranRateSummary(item.eceranConfig)}
+                          </div>
+                        )}
                         {item.tags.length > 0 && (
                           <div className="mt-1 flex flex-wrap gap-1">
                             {item.tags.map((tag) => {
@@ -702,8 +1188,128 @@ export function BarangTableView({
                       <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
                         {formatRupiah(item.hargaJual)}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums">
-                        {formatAngka(item.stok)}
+                      <td className="px-4 py-3 text-right">
+                        <div
+                          className={`font-mono font-semibold tabular-nums ${
+                            stockStatus === 'habis'
+                              ? 'text-red-700'
+                              : stockStatus === 'menipis'
+                                ? 'text-amber-700'
+                                : 'font-medium text-slate-900'
+                          }`}
+                        >
+                          {formatStokRokokDisplay(item)}
+                        </div>
+                        {item.eceranConfig && (
+                          <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                            {formatAngka(getTotalBatang(item))} btg ·{' '}
+                            {formatAngka(item.eceranConfig.isiPerBungkus)}/bks
+                          </div>
+                        )}
+                        {stockStatus === 'habis' && (
+                          <div className="mt-0.5 inline-flex items-center justify-end gap-1 text-[11px] font-medium text-red-600">
+                            <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>Stok habis</span>
+                          </div>
+                        )}
+                        {stockStatus === 'menipis' && (
+                          <div className="mt-0.5 inline-flex items-center justify-end gap-1 text-[11px] font-medium text-amber-700">
+                            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>Sisa sedikit</span>
+                          </div>
+                        )}
+                        {onUpdateBarangBatasAlert && (
+                          <div className="mt-1">
+                            {isEditingThisAlert ? (
+                              <form
+                                onSubmit={(e) => handleSaveItemAlert(e, item)}
+                                className="flex flex-col items-end gap-1"
+                              >
+                                <div className="flex items-center justify-end gap-1">
+                                  <input
+                                    type="number"
+                                    min={MIN_PRODUCT_ALERT_THRESHOLD}
+                                    max={MAX_LOW_STOCK_THRESHOLD}
+                                    step={1}
+                                    autoFocus
+                                    disabled={isSavingThisAlert}
+                                    value={itemAlertInput}
+                                    onChange={(e) => {
+                                      setItemAlertInput(e.target.value);
+                                      if (itemAlertError) setItemAlertError(null);
+                                    }}
+                                    placeholder={String(lowStockThreshold)}
+                                    aria-label={`Batas alert stok ${item.nama}`}
+                                    className="h-7 w-16 rounded border border-slate-300 bg-white px-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={isSavingThisAlert}
+                                    className="inline-flex h-7 items-center rounded bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:bg-emerald-400"
+                                  >
+                                    {isSavingThisAlert ? '...' : 'Simpan'}
+                                  </button>
+                                  {hasCustomAlert && (
+                                    <button
+                                      type="button"
+                                      disabled={isSavingThisAlert}
+                                      onClick={() => handleResetItemAlert(item.id)}
+                                      title="Kembalikan ke batas default toko"
+                                      className="inline-flex h-7 items-center rounded border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                                    >
+                                      Default
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isSavingThisAlert}
+                                    onClick={() => {
+                                      setEditingItemAlertId(null);
+                                      setItemAlertError(null);
+                                    }}
+                                    aria-label={`Batal atur batas alert ${item.nama}`}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                                  >
+                                    <X className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                </div>
+                                {itemAlertError && (
+                                  <p role="alert" className="text-[11px] font-medium text-red-600">
+                                    {itemAlertError}
+                                  </p>
+                                )}
+                              </form>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingItemAlertId(item.id);
+                                  setItemAlertInput(
+                                    item.batasAlert !== null ? String(item.batasAlert) : ''
+                                  );
+                                  setItemAlertError(null);
+                                }}
+                                title={
+                                  hasCustomAlert
+                                    ? `Batas alert khusus produk ini (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk ubah.`
+                                    : `Mengikuti batas default (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk set manual.`
+                                }
+                                className={`inline-flex items-center justify-end gap-1 rounded px-1 py-0.5 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+                                  hasCustomAlert
+                                    ? 'font-medium text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800'
+                                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                                }`}
+                              >
+                                <Bell className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                <span className="font-mono tabular-nums">
+                                  {hasCustomAlert
+                                    ? `Batas: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`
+                                    : `Default: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td
                         className={`px-4 py-3 text-right font-mono font-medium tabular-nums ${

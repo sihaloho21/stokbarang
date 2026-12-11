@@ -14,7 +14,9 @@ import {
   SatuanBelanja,
   formatAngka,
   formatRupiah,
+  formatStokRokokDisplay,
   formatTanggalJam,
+  getEffectiveStokBungkus,
   hitungWac,
 } from '../types/inventory';
 
@@ -128,17 +130,19 @@ export function KoreksiHppModal({
         };
       }
 
+      const effectiveStok = getEffectiveStokBungkus(item);
       const hppBaru = hitungWac({
-        stokLama: item.stok,
+        stokLama: effectiveStok,
         hppLama: item.hargaModal,
         qtyBaru: validQtyBungkus,
         hargaBeliBaru: hargaBaru,
       });
 
       const stokSesudah = item.stok + validQtyBungkus;
+      const stokSesudahEfektif = effectiveStok + validQtyBungkus;
       const formula =
-        item.stok > 0
-          ? `((${formatAngka(item.stok)} × ${formatRupiah(item.hargaModal)}) + (${formatAngka(validQtyBungkus)} × ${formatRupiah(hargaBaru)})) / ${formatAngka(stokSesudah)}`
+        effectiveStok > 0
+          ? `((${formatStokRokokDisplay(item)} × ${formatRupiah(item.hargaModal)}) + (${formatAngka(validQtyBungkus)} × ${formatRupiah(hargaBaru)})) / ${Number(stokSesudahEfektif.toFixed(2))}`
           : `Stok lama 0 → HPP mengikuti harga beli baru (${formatRupiah(hargaBaru)})`;
 
       return {
@@ -332,13 +336,15 @@ export function KoreksiHppModal({
             <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
               <p className="text-[11px] font-medium text-slate-500">Stok Toko Saat Ini</p>
               <p className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums">
-                {formatAngka(item.stok)} bungkus
+                {item.eceranConfig
+                  ? formatStokRokokDisplay(item)
+                  : `${formatAngka(item.stok)} bungkus`}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
               <p className="text-[11px] font-medium text-slate-500">Total Nilai Modal Stok</p>
               <p className="mt-0.5 font-mono text-base font-semibold text-emerald-700 tabular-nums">
-                {formatRupiah(item.hargaModal * item.stok)}
+                {formatRupiah(Math.round(item.hargaModal * getEffectiveStokBungkus(item)))}
               </p>
             </div>
           </div>

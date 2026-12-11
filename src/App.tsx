@@ -12,6 +12,8 @@ import {
   Package,
   Plus,
   Receipt,
+  Users,
+  Wallet,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { BarangFormModal } from './components/BarangFormModal';
@@ -23,44 +25,80 @@ import { KasirView, SaleEntryPayload } from './components/KasirView';
 import { KoreksiHppModal } from './components/KoreksiHppModal';
 import { LaporanView } from './components/LaporanView';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { OperasionalView } from './components/OperasionalView';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { PenggajianView } from './components/PenggajianView';
 import { auth, googleProvider } from './firebase';
 import {
   approveDraftBelanjaInDb,
   cancelSaleBatchInDb,
   clearLegacyDemoData,
   createBarangInDb,
+  createBatchPenggajianInDb,
+  createBiayaOperasionalInDb,
+  createBonusKategoriInDb,
   createDraftBelanjaInDb,
+  createKaryawanInDb,
+  createOperasionalKategoriInDb,
+  createPenggajianInDb,
   deleteBarangFromDb,
+  deleteBiayaOperasionalInDb,
+  deleteBonusKategoriInDb,
   deleteDraftBelanjaInDb,
+  deleteKaryawanInDb,
+  deleteOperasionalKategoriInDb,
+  deletePenggajianInDb,
   koreksiHppResmiInDb,
   recordSalesBatchInDb,
   removeDraftBelanjaItemInDb,
+  saveLowStockThresholdInDb,
   subscribeBarang,
   subscribeDraftBelanja,
   subscribeJejakWac,
   subscribePenjualan,
+  updateBarangBatasAlertInDb,
   updateBarangInDb,
+  updateBiayaOperasionalInDb,
   updateDraftBelanjaInDb,
+  updateKaryawanInDb,
+  updatePenggajianInDb,
 } from './services/inventoryService';
 import {
   ActivePage,
   BarangItem,
   CreateDraftBelanjaItemPayload,
+  DEFAULT_LOW_STOCK_THRESHOLD,
   DraftBelanja,
   DraftBelanjaItem,
   JejakWacItem,
   KoreksiHppMode,
   PenjualanItem,
   collectAvailableTags,
+  formatAngka,
   formatRupiah,
   getTodayInputDateString,
+  hitungPeringatanStok,
 } from './types/inventory';
+import {
+  BiayaOperasionalInput,
+  BiayaOperasionalItem,
+  OperasionalKategoriItem,
+} from './types/operasional';
+import {
+  BonusKategoriItem,
+  KaryawanInput,
+  KaryawanItem,
+  PenggajianInput,
+  PenggajianItem,
+  formatPeriodeBulan,
+} from './types/payroll';
 
 const PAGE_TITLES: Record<ActivePage, string> = {
   dashboard: 'Dashboard',
   'data-barang': 'Data Barang',
   kasir: 'Kasir',
+  operasional: 'Biaya Operasional Toko',
+  penggajian: 'Penggajian & Bonus',
   laporan: 'Laporan Keuangan',
 };
 
@@ -129,7 +167,26 @@ function formatWriteError(error: unknown): string {
     message.includes('wajib diisi') ||
     message.includes('bilangan bulat') ||
     message.includes('tidak ditemukan') ||
-    message.includes('Gabungan keterangan')
+    message.includes('Gabungan keterangan') ||
+    message.includes('Nama karyawan') ||
+    message.includes('Gaji pokok') ||
+    message.includes('Bonus tetap') ||
+    message.includes('Data karyawan') ||
+    message.includes('Periode penggajian') ||
+    message.includes('Nominal gaji') ||
+    message.includes('Nominal bonus') ||
+    message.includes('Potongan tidak boleh') ||
+    message.includes('Catatan atau detail penggajian') ||
+    message.includes('Nama kategori bonus') ||
+    message.includes('Total bonus') ||
+    message.includes('Total nominal bonus') ||
+    message.includes('Nama atau keperluan biaya') ||
+    message.includes('Tanggal biaya operasional') ||
+    message.includes('Nominal biaya operasional') ||
+    message.includes('Detail atau catatan biaya operasional') ||
+    message.includes('Nama kategori biaya') ||
+    message.includes('Batas stok minimal') ||
+    message.includes('Batas alert produk')
   ) {
     return message;
   }
@@ -146,7 +203,15 @@ export default function App() {
   const [items, setItems] = useState<BarangItem[]>([]);
   const [sales, setSales] = useState<PenjualanItem[]>([]);
   const [drafts, setDrafts] = useState<DraftBelanja[]>([]);
+  const [karyawan, setKaryawan] = useState<KaryawanItem[]>([]);
+  const [penggajian, setPenggajian] = useState<PenggajianItem[]>([]);
+  const [bonusKategori, setBonusKategori] = useState<BonusKategoriItem[]>([]);
+  const [biayaOperasional, setBiayaOperasional] = useState<BiayaOperasionalItem[]>([]);
+  const [operasionalKategori, setOperasionalKategori] = useState<OperasionalKategoriItem[]>([]);
   const [wacLogs, setWacLogs] = useState<JejakWacItem[]>([]);
+  const [lowStockThreshold, setLowStockThreshold] = useState<number>(DEFAULT_LOW_STOCK_THRESHOLD);
+  const [lowStockConfigDocId, setLowStockConfigDocId] = useState<string | null>(null);
+  const [barangStockAlertOnly, setBarangStockAlertOnly] = useState(false);
   const [dataLoading, setDataLoading] = useState(true);
   const [fatalDbError, setFatalDbError] = useState<Error | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -180,7 +245,15 @@ export default function App() {
         setItems([]);
         setSales([]);
         setDrafts([]);
+        setKaryawan([]);
+        setPenggajian([]);
+        setBonusKategori([]);
+        setBiayaOperasional([]);
+        setOperasionalKategori([]);
         setWacLogs([]);
+        setLowStockThreshold(DEFAULT_LOW_STOCK_THRESHOLD);
+        setLowStockConfigDocId(null);
+        setBarangStockAlertOnly(false);
         setDataLoading(false);
       }
     });
@@ -240,7 +313,30 @@ export default function App() {
         draftsLoaded = true;
         markLoaded();
       },
-      handleSubError
+      handleSubError,
+      ({
+        karyawan: nextKaryawan,
+        penggajian: nextPenggajian,
+        bonusKategori: nextBonusKategori,
+      }) => {
+        if (!isActive) return;
+        setKaryawan(nextKaryawan);
+        setPenggajian(nextPenggajian);
+        setBonusKategori(nextBonusKategori);
+      },
+      ({
+        biayaOperasional: nextBiaya,
+        operasionalKategori: nextKat,
+      }) => {
+        if (!isActive) return;
+        setBiayaOperasional(nextBiaya);
+        setOperasionalKategori(nextKat);
+      },
+      ({ lowStockThreshold: nextThreshold, configDocId }) => {
+        if (!isActive) return;
+        setLowStockThreshold(nextThreshold);
+        setLowStockConfigDocId(configDocId);
+      }
     );
 
     const unsubWac = subscribeJejakWac(
@@ -288,6 +384,7 @@ export default function App() {
       await signOut(auth);
       setActivePage('dashboard');
       setSearchQuery('');
+      setBarangStockAlertOnly(false);
       setIsFormOpen(false);
       setEditingItem(null);
       setKoreksiHppBarangId(null);
@@ -384,9 +481,10 @@ export default function App() {
       );
 
       if (result.countJenis === 1 && result.singleNama) {
+        const unitLabel = result.singleSatuanLabel ?? 'unit';
         setFeedback({
           type: 'success',
-          message: `Penjualan ${result.singleNama} (${result.totalUnits} unit) dicatat.`,
+          message: `Penjualan ${result.singleNama} (${result.totalUnits} ${unitLabel}) dicatat.`,
         });
       } else {
         setFeedback({
@@ -549,7 +647,298 @@ export default function App() {
     }
   }
 
+  async function handleSaveKaryawan(
+    input: KaryawanInput,
+    editingId?: string,
+    existingExtIds: string[] = []
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      if (editingId) {
+        await updateKaryawanInDb(user.uid, editingId, input, existingExtIds);
+        setFeedback({ type: 'success', message: 'Data karyawan berhasil diperbarui.' });
+      } else {
+        await createKaryawanInDb(user.uid, input);
+        setFeedback({ type: 'success', message: 'Karyawan baru berhasil ditambahkan.' });
+      }
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleDeleteKaryawan(
+    id: string,
+    existingExtIds: string[] = []
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await deleteKaryawanInDb(id, existingExtIds);
+      setFeedback({ type: 'success', message: 'Data karyawan berhasil dihapus.' });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleSavePenggajian(
+    input: PenggajianInput,
+    editingId?: string,
+    existingExtIds: string[] = []
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      if (editingId) {
+        await updatePenggajianInDb(user.uid, editingId, input, existingExtIds);
+        setFeedback({ type: 'success', message: 'Catatan gaji & bonus berhasil diperbarui.' });
+      } else {
+        await createPenggajianInDb(user.uid, input);
+        setFeedback({ type: 'success', message: 'Catatan gaji & bonus berhasil disimpan.' });
+      }
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleGenerateBatchPenggajian(entries: PenggajianInput[]): Promise<boolean> {
+    if (!user || entries.length === 0) return false;
+    setIsSubmitting(true);
+    try {
+      const count = await createBatchPenggajianInDb(user.uid, entries);
+      const periodeLabel = formatPeriodeBulan(entries[0].periode);
+      setFeedback({
+        type: 'success',
+        message: `${count} slip gaji & bonus untuk ${periodeLabel} berhasil dibuat.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleMarkPenggajianPaid(record: PenggajianItem): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await updatePenggajianInDb(
+        user.uid,
+        record.id,
+        {
+          karyawanId: record.karyawanId,
+          namaKaryawan: record.namaKaryawan,
+          jabatan: record.jabatan,
+          periode: record.periode,
+          gajiPokok: record.gajiPokok,
+          bonusRincian: record.bonusRincian,
+          potongan: record.potongan,
+          status: 'dibayar',
+          tanggalBayar: getTodayInputDateString(),
+          catatan: record.catatan,
+        },
+        record.extIds
+      );
+      setFeedback({
+        type: 'success',
+        message: `Gaji ${record.namaKaryawan} ditandai sudah dibayar.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleDeletePenggajian(
+    id: string,
+    existingExtIds: string[] = []
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await deletePenggajianInDb(id, existingExtIds);
+      setFeedback({ type: 'success', message: 'Catatan gaji berhasil dihapus.' });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleCreateBonusKategori(nama: string): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      const savedName = await createBonusKategoriInDb(user.uid, nama);
+      setFeedback({
+        type: 'success',
+        message: `Kategori bonus "${savedName}" berhasil ditambahkan.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleDeleteBonusKategori(id: string): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await deleteBonusKategoriInDb(id);
+      setFeedback({ type: 'success', message: 'Kategori bonus berhasil dihapus.' });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleSaveBiayaOperasional(
+    input: BiayaOperasionalInput,
+    editingId?: string
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      if (editingId) {
+        await updateBiayaOperasionalInDb(editingId, input);
+        setFeedback({ type: 'success', message: 'Biaya operasional berhasil diperbarui.' });
+      } else {
+        await createBiayaOperasionalInDb(user.uid, input);
+        setFeedback({ type: 'success', message: 'Biaya operasional berhasil dicatat.' });
+      }
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleDeleteBiayaOperasional(id: string): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await deleteBiayaOperasionalInDb(id);
+      setFeedback({ type: 'success', message: 'Catatan biaya operasional dihapus.' });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleCreateOperasionalKategori(nama: string): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      const savedName = await createOperasionalKategoriInDb(user.uid, nama);
+      setFeedback({
+        type: 'success',
+        message: `Kategori biaya "${savedName}" berhasil ditambahkan.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleDeleteOperasionalKategori(id: string): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      await deleteOperasionalKategoriInDb(id);
+      setFeedback({ type: 'success', message: 'Kategori biaya berhasil dihapus.' });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleSaveLowStockThreshold(nextThreshold: number): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      const savedDocId = await saveLowStockThresholdInDb(
+        user.uid,
+        nextThreshold,
+        lowStockConfigDocId
+      );
+      setLowStockThreshold(nextThreshold);
+      setLowStockConfigDocId(savedDocId);
+      setFeedback({
+        type: 'success',
+        message: `Batas peringatan stok sedikit diatur ke ${formatAngka(nextThreshold)} unit.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleUpdateBarangBatasAlert(
+    barangId: string,
+    batasAlert: number | null
+  ): Promise<boolean> {
+    if (!user) return false;
+    try {
+      await updateBarangBatasAlertInDb(barangId, batasAlert);
+      setFeedback({
+        type: 'success',
+        message:
+          batasAlert === null
+            ? 'Batas alert produk dikembalikan ke default toko.'
+            : `Batas alert produk diatur ke ${formatAngka(batasAlert)} unit.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    }
+  }
+
   const availableTags = useMemo(() => collectAvailableTags(items), [items]);
+  const lowStockSummary = useMemo(
+    () => hitungPeringatanStok(items, lowStockThreshold),
+    [items, lowStockThreshold]
+  );
+  const lowStockAlertCount = lowStockSummary.alertItems.length;
 
   const koreksiHppItem = koreksiHppBarangId
     ? items.find((i) => i.id === koreksiHppBarangId) ?? null
@@ -667,6 +1056,18 @@ export default function App() {
               aria-hidden="true"
             />
             <span>Data Barang</span>
+            {lowStockAlertCount > 0 && (
+              <span
+                className={`ml-auto font-mono text-xs font-semibold tabular-nums ${
+                  lowStockSummary.outOfStockItems.length > 0
+                    ? 'text-red-600'
+                    : 'text-amber-700'
+                }`}
+                title={`${formatAngka(lowStockAlertCount)} barang stok menipis atau habis`}
+              >
+                {formatAngka(lowStockAlertCount)}
+              </span>
+            )}
           </button>
 
           <button
@@ -685,6 +1086,42 @@ export default function App() {
               aria-hidden="true"
             />
             <span>Kasir</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePage('operasional')}
+            className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              activePage === 'operasional'
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Wallet
+              className={`h-4 w-4 shrink-0 ${
+                activePage === 'operasional' ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Biaya Operasional</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePage('penggajian')}
+            className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+              activePage === 'penggajian'
+                ? 'bg-emerald-50 text-emerald-800'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <Users
+              className={`h-4 w-4 shrink-0 ${
+                activePage === 'penggajian' ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Penggajian</span>
           </button>
 
           <button
@@ -764,36 +1201,42 @@ export default function App() {
           {/* Navigasi Mobile & Tablet */}
           <nav
             aria-label="Navigasi seluler"
-            className="flex border-t border-slate-100 px-2 md:hidden"
+            className="flex overflow-x-auto border-t border-slate-100 px-1 md:hidden"
           >
             <button
               type="button"
               onClick={() => setActivePage('dashboard')}
-              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+              className={`flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'dashboard'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
               }`}
             >
               <LayoutDashboard className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
-              <span>Dashboard</span>
+              <span className="sm:hidden">Home</span>
+              <span className="hidden sm:inline">Dashboard</span>
             </button>
             <button
               type="button"
               onClick={() => setActivePage('data-barang')}
-              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+              className={`flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'data-barang'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
               }`}
             >
               <Package className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
-              <span>Data Barang</span>
+              <span className="sm:hidden">
+                Barang{lowStockAlertCount > 0 ? ` (${formatAngka(lowStockAlertCount)})` : ''}
+              </span>
+              <span className="hidden sm:inline">
+                Data Barang{lowStockAlertCount > 0 ? ` (${formatAngka(lowStockAlertCount)})` : ''}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setActivePage('kasir')}
-              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+              className={`flex min-h-[44px] min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'kasir'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -804,8 +1247,34 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setActivePage('operasional')}
+              className={`flex min-h-[44px] min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+                activePage === 'operasional'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Wallet className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span className="sm:hidden">Biaya</span>
+              <span className="hidden sm:inline">Operasional</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePage('penggajian')}
+              className={`flex min-h-[44px] min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+                activePage === 'penggajian'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span className="sm:hidden">Gaji</span>
+              <span className="hidden sm:inline">Penggajian</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActivePage('laporan')}
-              className={`flex min-h-[42px] flex-1 items-center justify-center gap-1 border-b-2 px-1 text-xs font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:text-sm ${
+              className={`flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'laporan'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -834,9 +1303,20 @@ export default function App() {
             <DashboardView
               items={items}
               sales={sales}
-              onNavigateToData={() => setActivePage('data-barang')}
+              lowStockThreshold={lowStockThreshold}
+              isUpdatingThreshold={isSubmitting}
+              onUpdateLowStockThreshold={handleSaveLowStockThreshold}
+              onNavigateToData={() => {
+                setBarangStockAlertOnly(false);
+                setActivePage('data-barang');
+              }}
+              onNavigateToLowStockBarang={() => {
+                setBarangStockAlertOnly(true);
+                setActivePage('data-barang');
+              }}
               onNavigateToKasir={() => setActivePage('kasir')}
               onOpenAddModal={handleOpenAddModal}
+              onOpenKoreksiHpp={(item) => setKoreksiHppBarangId(item.id)}
             />
           ) : activePage === 'data-barang' ? (
             <BarangTableView
@@ -844,9 +1324,15 @@ export default function App() {
               items={items}
               drafts={drafts}
               wacLogs={wacLogs}
+              lowStockThreshold={lowStockThreshold}
+              stockAlertOnly={barangStockAlertOnly}
+              isUpdatingThreshold={isSubmitting}
               searchQuery={searchQuery}
               isSubmitting={isSubmitting}
               onSearchChange={setSearchQuery}
+              onToggleStockAlertOnly={setBarangStockAlertOnly}
+              onUpdateLowStockThreshold={handleSaveLowStockThreshold}
+              onUpdateBarangBatasAlert={handleUpdateBarangBatasAlert}
               onOpenAddModal={handleOpenAddModal}
               onOpenEditModal={handleOpenEditModal}
               onOpenKoreksiHpp={(item) => setKoreksiHppBarangId(item.id)}
@@ -861,14 +1347,42 @@ export default function App() {
             <KasirView
               items={items}
               sales={sales}
+              lowStockThreshold={lowStockThreshold}
               isSubmitting={isSubmitting}
               onRecordSales={handleRecordSales}
               onRequestCancelSale={(sale) => setCancellingSale(sale)}
               onOpenAddModal={handleOpenAddModal}
             />
+          ) : activePage === 'operasional' ? (
+            <OperasionalView
+              records={biayaOperasional}
+              customKategori={operasionalKategori}
+              isSubmitting={isSubmitting}
+              onSaveBiaya={handleSaveBiayaOperasional}
+              onDeleteBiaya={handleDeleteBiayaOperasional}
+              onCreateKategori={handleCreateOperasionalKategori}
+              onDeleteKategori={handleDeleteOperasionalKategori}
+            />
+          ) : activePage === 'penggajian' ? (
+            <PenggajianView
+              karyawan={karyawan}
+              penggajian={penggajian}
+              bonusKategori={bonusKategori}
+              isSubmitting={isSubmitting}
+              onSaveKaryawan={handleSaveKaryawan}
+              onDeleteKaryawan={handleDeleteKaryawan}
+              onSavePenggajian={handleSavePenggajian}
+              onGenerateBatchPeriode={handleGenerateBatchPenggajian}
+              onMarkPaid={handleMarkPenggajianPaid}
+              onDeletePenggajian={handleDeletePenggajian}
+              onCreateBonusKategori={handleCreateBonusKategori}
+              onDeleteBonusKategori={handleDeleteBonusKategori}
+            />
           ) : (
             <LaporanView
               sales={sales}
+              penggajian={penggajian}
+              biayaOperasional={biayaOperasional}
               onNavigateToKasir={() => setActivePage('kasir')}
             />
           )}
@@ -879,6 +1393,7 @@ export default function App() {
         isOpen={isFormOpen}
         editingItem={editingItem}
         availableTags={availableTags}
+        defaultLowStockThreshold={lowStockThreshold}
         isSubmitting={isSubmitting}
         onClose={handleCloseFormModal}
         onSave={handleSaveBarang}

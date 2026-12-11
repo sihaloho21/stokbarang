@@ -1,13 +1,34 @@
-import { AlertCircle, Check, Minus, Plus, RotateCcw, Search, Tag, Trash2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  Minus,
+  Plus,
+  RotateCcw,
+  Search,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { PENJUALAN_CATATAN_MAX_LENGTH } from '../services/inventoryService';
 import {
   BarangItem,
+  DEFAULT_LOW_STOCK_THRESHOLD,
   PenjualanItem,
+  SaleSatuanType,
+  decodeSaleCatatan,
   formatAngka,
+  formatEceranRateSummary,
   formatRupiah,
+  formatSaleQtyDisplay,
+  formatStokRokokDisplay,
   formatTanggalJam,
+  getBarangLowStockStatus,
   getTodayInputDateString,
+  getTotalBatang,
+  hitungPenjualanItem,
+  hitungPeringatanStok,
   hitungRingkasanPenjualan,
   hitungSelisihHarga,
   isSameLocalDate,
@@ -17,11 +38,18 @@ import { ApprovedVoiceEntry, VoiceKasirPanel } from './VoiceKasirPanel';
 export interface SaleEntryPayload {
   barangId: string;
   jumlah: number;
+  satuan?: SaleSatuanType;
+}
+
+interface CartSelection {
+  qtyRaw: string;
+  satuan: SaleSatuanType;
 }
 
 interface KasirViewProps {
   items: BarangItem[];
   sales: PenjualanItem[];
+  lowStockThreshold?: number;
   isSubmitting?: boolean;
   onRecordSales: (
     entries: SaleEntryPayload[],
@@ -42,6 +70,7 @@ function parseJumlah(raw: string): number | null {
 export function KasirView({
   items,
   sales,
+  lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD,
   isSubmitting = false,
   onRecordSales,
   onRequestCancelSale,
@@ -49,7 +78,8 @@ export function KasirView({
 }: KasirViewProps) {
   const [productSearch, setProductSearch] = useState<string>('');
   const [selectedTag, setSelectedTag] = useState<string>('');
-  const [selectedQtyMap, setSelectedQtyMap] = useState<Record<string, string>>({});
+  const [showLowStockOnly, setShowLowStockOnly] = useState(false);
+  const [selectedCartMap, setSelectedCartMap] = useState<Record<string, CartSelection>>({});
   const [tanggalInput, setTanggalInput] = useState<string>(() => getTodayInputDateString());
   const lastAutoTodayRef = useRef<string>(tanggalInput);
   const [catatan, setCatatan] = useState<string>('');
@@ -85,19 +115,29 @@ export function KasirView({
     return () => window.clearTimeout(timer);
   }, [voiceAppliedNotice]);
 
-  // Bersihkan pilihan jika barang dihapus atau stok habis
+  // Bersihkan pilihan jika barang dihapus atau seluruh stok (bungkus & batang) habis
   useEffect(() => {
     const validMap = new Map(items.map((item) => [item.id, item]));
-    setSelectedQtyMap((prev) => {
+    setSelectedCartMap((prev) => {
       let changed = false;
-      const next: Record<string, string> = {};
-      for (const [id, raw] of Object.entries(prev)) {
+      const next: Record<string, CartSelection> = {};
+      for (const [id, sel] of Object.entries(prev)) {
         const item = validMap.get(id);
-        if (!item || item.stok <= 0) {
+        if (!item || getTotalBatang(item) <= 0) {
           changed = true;
           continue;
         }
-        next[id] = raw;
+        if (item.eceranConfig && sel.satuan === 'bungkus' && item.stok <= 0) {
+          changed = true;
+          next[id] = { ...sel, satuan: 'batang' };
+          continue;
+        }
+        if (!item.eceranConfig && sel.satuan !== 'bungkus') {
+          changed = true;
+          next[id] = { ...sel, satuan: 'bungkus' };
+          continue;
+        }
+        next[id] = sel;
       }
       return changed ? next : prev;
     });
@@ -139,9 +179,20 @@ export function KasirView({
     }
   }, [selectedTag, tagOptions]);
 
+  const lowStockSummary = useMemo(
+    () => hitungPeringatanStok(items, lowStockThreshold),
+    [items, lowStockThreshold]
+  );
+
   const filteredProducts = useMemo(() => {
     const query = productSearch.trim().toLowerCase();
     return items.filter((item) => {
+      if (
+        showLowStockOnly &&
+        getBarangLowStockStatus(item, lowStockThreshold) === 'aman'
+      ) {
+        return false;
+      }
       if (
         selectedTag &&
         !item.tags.some((tag) => tag.toLowerCase() === selectedTag)
@@ -155,7 +206,7 @@ export function KasirView({
         item.tags.some((tag) => tag.toLowerCase().includes(query))
       );
     });
-  }, [items, productSearch, selectedTag]);
+  }, [items, productSearch, selectedTag, showLowStockOnly, lowStockThreshold]);
 
   const selectedTagLabel = useMemo(
     () => (selectedTag ? tagOptions.find((t) => t.key === selectedTag)?.label ?? '' : ''),
@@ -165,56 +216,101 @@ export function KasirView({
   const selectedEntries = useMemo(() => {
     const list: Array<{
       item: BarangItem;
+      satuan: SaleSatuanType;
+      maxQty: number;
       rawQty: string;
       parsedQty: number | null;
       isValidQty: boolean;
+      calc: ReturnType<typeof hitungPenjualanItem>;
       subtotal: number;
       profit: number;
     }> = [];
 
-    for (const [barangId, rawQty] of Object.entries(selectedQtyMap)) {
+    for (const [barangId, sel] of Object.entries(selectedCartMap)) {
       const item = itemMap.get(barangId);
       if (!item) continue;
-      const parsedQty = parseJumlah(rawQty);
+      const isEceran = Boolean(item.eceranConfig);
+      const satuan: SaleSatuanType = isEceran ? sel.satuan : 'bungkus';
+      const maxQty = isEceran
+        ? satuan === 'batang'
+          ? getTotalBatang(item)
+          : item.stok
+        : item.stok;
+      const parsedQty = parseJumlah(sel.qtyRaw);
       const isValidQty =
         parsedQty !== null &&
         Number.isInteger(parsedQty) &&
         parsedQty > 0 &&
-        parsedQty <= item.stok;
+        parsedQty <= maxQty;
       const safeQty =
         parsedQty !== null && Number.isInteger(parsedQty) && parsedQty > 0
           ? parsedQty
           : 0;
 
+      const calc = hitungPenjualanItem({
+        hargaModal: item.hargaModal,
+        hargaJual: item.hargaJual,
+        qty: safeQty,
+        satuan,
+        eceranConfig: item.eceranConfig,
+      });
+
       list.push({
         item,
-        rawQty,
+        satuan,
+        maxQty,
+        rawQty: sel.qtyRaw,
         parsedQty,
         isValidQty,
-        subtotal: item.hargaJual * safeQty,
-        profit: hitungSelisihHarga(item.hargaJual, item.hargaModal) * safeQty,
+        calc,
+        subtotal: calc.totalPenjualan,
+        profit: calc.totalKeuntungan,
       });
     }
 
     return list;
-  }, [selectedQtyMap, itemMap]);
+  }, [selectedCartMap, itemMap]);
 
   const totalsPreview = useMemo(() => {
     let totalUnit = 0;
+    let totalBungkus = 0;
+    let totalBatang = 0;
+    let totalPlain = 0;
+    let hasEceran = false;
     let totalJual = 0;
     let totalKeuntungan = 0;
 
     for (const entry of selectedEntries) {
       if (entry.parsedQty !== null && Number.isInteger(entry.parsedQty) && entry.parsedQty > 0) {
         totalUnit += entry.parsedQty;
+        if (entry.item.eceranConfig) {
+          hasEceran = true;
+          if (entry.satuan === 'batang') {
+            totalBatang += entry.parsedQty;
+          } else {
+            totalBungkus += entry.parsedQty;
+          }
+        } else {
+          totalPlain += entry.parsedQty;
+        }
         totalJual += entry.subtotal;
         totalKeuntungan += entry.profit;
       }
     }
 
+    let unitSummaryLabel = `${formatAngka(totalUnit)} unit`;
+    if (hasEceran) {
+      const parts: string[] = [];
+      if (totalBungkus > 0) parts.push(`${formatAngka(totalBungkus)} bks`);
+      if (totalBatang > 0) parts.push(`${formatAngka(totalBatang)} btg`);
+      if (totalPlain > 0) parts.push(`${formatAngka(totalPlain)} unit`);
+      unitSummaryLabel = parts.length > 0 ? parts.join(' · ') : '0 item';
+    }
+
     return {
       totalJenis: selectedEntries.length,
       totalUnit,
+      unitSummaryLabel,
       totalJual,
       totalKeuntungan,
     };
@@ -240,17 +336,23 @@ export function KasirView({
     });
   }
 
+  function getItemMaxQty(item: BarangItem, satuan: SaleSatuanType): number {
+    if (!item.eceranConfig) return item.stok;
+    return satuan === 'batang' ? getTotalBatang(item) : item.stok;
+  }
+
   function handleSelectProduct(item: BarangItem) {
-    if (item.stok <= 0) return;
-    setSelectedQtyMap((prev) => {
+    if (getTotalBatang(item) <= 0) return;
+    const defaultSatuan: SaleSatuanType = item.eceranConfig ? 'batang' : 'bungkus';
+    setSelectedCartMap((prev) => {
       if (prev[item.id] !== undefined) return prev;
-      return { ...prev, [item.id]: '1' };
+      return { ...prev, [item.id]: { qtyRaw: '1', satuan: defaultSatuan } };
     });
     clearErrorsForItem(item.id);
   }
 
   function handleRemoveSelected(barangId: string) {
-    setSelectedQtyMap((prev) => {
+    setSelectedCartMap((prev) => {
       if (prev[barangId] === undefined) return prev;
       const next = { ...prev };
       delete next[barangId];
@@ -259,8 +361,34 @@ export function KasirView({
     clearErrorsForItem(barangId);
   }
 
+  function handleChangeSatuan(item: BarangItem, nextSatuan: SaleSatuanType) {
+    if (!item.eceranConfig) return;
+    if (nextSatuan === 'bungkus' && item.stok <= 0) return;
+    setSelectedCartMap((prev) => {
+      const existing = prev[item.id];
+      if (!existing) return prev;
+      const parsed = parseJumlah(existing.qtyRaw);
+      const maxForNext = getItemMaxQty(item, nextSatuan);
+      let nextQtyRaw = existing.qtyRaw;
+      if (parsed !== null && Number.isInteger(parsed) && parsed > maxForNext && maxForNext >= 1) {
+        nextQtyRaw = String(maxForNext);
+      }
+      return {
+        ...prev,
+        [item.id]: {
+          qtyRaw: nextQtyRaw,
+          satuan: nextSatuan,
+        },
+      };
+    });
+    clearErrorsForItem(item.id);
+  }
+
   function handleStepQuantity(item: BarangItem, delta: number) {
-    const currentRaw = selectedQtyMap[item.id] ?? '0';
+    const sel = selectedCartMap[item.id];
+    const satuan: SaleSatuanType = item.eceranConfig ? sel?.satuan ?? 'batang' : 'bungkus';
+    const maxQty = getItemMaxQty(item, satuan);
+    const currentRaw = sel?.qtyRaw ?? '0';
     const currentParsed = parseJumlah(currentRaw);
     const currentNum =
       currentParsed !== null && Number.isInteger(currentParsed) && currentParsed >= 0
@@ -273,18 +401,30 @@ export function KasirView({
       return;
     }
 
-    const clamped = Math.min(nextNum, item.stok);
-    setSelectedQtyMap((prev) => ({ ...prev, [item.id]: String(clamped) }));
+    const clamped = Math.min(nextNum, maxQty);
+    setSelectedCartMap((prev) => ({
+      ...prev,
+      [item.id]: { qtyRaw: String(clamped), satuan },
+    }));
     clearErrorsForItem(item.id);
   }
 
   function handleInputQuantity(barangId: string, value: string) {
-    setSelectedQtyMap((prev) => ({ ...prev, [barangId]: value }));
+    setSelectedCartMap((prev) => {
+      const existing = prev[barangId];
+      return {
+        ...prev,
+        [barangId]: {
+          qtyRaw: value,
+          satuan: existing?.satuan ?? 'bungkus',
+        },
+      };
+    });
     clearErrorsForItem(barangId);
   }
 
   function handleClearSelection() {
-    setSelectedQtyMap({});
+    setSelectedCartMap({});
     setItemErrors({});
     setSubmitError(null);
     setVoiceAppliedNotice(null);
@@ -294,23 +434,53 @@ export function KasirView({
     if (entries.length === 0) return;
 
     let appliedCount = 0;
-    setSelectedQtyMap((prev) => {
+    setSelectedCartMap((prev) => {
       const next = { ...prev };
       for (const entry of entries) {
         const item = itemMap.get(entry.barangId);
-        if (!item || item.stok <= 0) continue;
+        if (!item) continue;
+        const totalBatang = getTotalBatang(item);
+        if (totalBatang <= 0) continue;
 
-        const existingParsed = prev[entry.barangId]
-          ? parseJumlah(prev[entry.barangId])
-          : 0;
+        const incomingSatuan: SaleSatuanType = item.eceranConfig
+          ? entry.satuan ?? (item.stok <= 0 ? 'batang' : 'bungkus')
+          : 'bungkus';
+
+        const existing = next[entry.barangId];
+        if (!existing) {
+          const maxForSatuan = getItemMaxQty(item, incomingSatuan);
+          const clamped = Math.min(entry.jumlah, maxForSatuan);
+          if (clamped >= 1) {
+            next[entry.barangId] = { qtyRaw: String(clamped), satuan: incomingSatuan };
+            appliedCount += 1;
+          }
+          continue;
+        }
+
+        const existingParsed = parseJumlah(existing.qtyRaw);
         const existingQty =
           existingParsed !== null && Number.isInteger(existingParsed) && existingParsed > 0
             ? existingParsed
             : 0;
-        const mergedQty = Math.min(existingQty + entry.jumlah, item.stok);
-        if (mergedQty >= 1) {
-          next[entry.barangId] = String(mergedQty);
-          appliedCount += 1;
+
+        if (!item.eceranConfig || existing.satuan === incomingSatuan) {
+          const maxForSatuan = getItemMaxQty(item, incomingSatuan);
+          const mergedQty = Math.min(existingQty + entry.jumlah, maxForSatuan);
+          if (mergedQty >= 1) {
+            next[entry.barangId] = { qtyRaw: String(mergedQty), satuan: incomingSatuan };
+            appliedCount += 1;
+          }
+        } else {
+          const isi = item.eceranConfig.isiPerBungkus;
+          const existingBatang =
+            existing.satuan === 'batang' ? existingQty : existingQty * isi;
+          const incomingBatang =
+            incomingSatuan === 'batang' ? entry.jumlah : entry.jumlah * isi;
+          const mergedBatang = Math.min(existingBatang + incomingBatang, totalBatang);
+          if (mergedBatang >= 1) {
+            next[entry.barangId] = { qtyRaw: String(mergedBatang), satuan: 'batang' };
+            appliedCount += 1;
+          }
         }
       }
       return next;
@@ -352,19 +522,31 @@ export function KasirView({
     const validEntries: SaleEntryPayload[] = [];
 
     for (const entry of selectedEntries) {
-      const { item, parsedQty } = entry;
-      if (item.stok <= 0) {
+      const { item, parsedQty, satuan, maxQty } = entry;
+      const totalBatang = getTotalBatang(item);
+      if (totalBatang <= 0) {
         nextItemErrors[item.id] = 'Stok barang ini sedang habis.';
+      } else if (item.eceranConfig && satuan === 'bungkus' && item.stok <= 0) {
+        nextItemErrors[item.id] = 'Stok bungkus utuh habis, pilih satuan Batang.';
       } else if (parsedQty === null) {
         nextItemErrors[item.id] = 'Jumlah wajib diisi.';
       } else if (!Number.isFinite(parsedQty) || !Number.isInteger(parsedQty)) {
         nextItemErrors[item.id] = 'Jumlah harus berupa bilangan bulat.';
       } else if (parsedQty <= 0) {
-        nextItemErrors[item.id] = 'Jumlah minimal 1 unit.';
-      } else if (parsedQty > item.stok) {
-        nextItemErrors[item.id] = `Melebihi stok tersedia (${formatAngka(item.stok)} unit).`;
+        nextItemErrors[item.id] = 'Jumlah minimal 1.';
+      } else if (parsedQty > maxQty) {
+        const unitName = item.eceranConfig
+          ? satuan === 'batang'
+            ? 'batang'
+            : 'bungkus'
+          : 'unit';
+        nextItemErrors[item.id] = `Melebihi stok tersedia (${formatAngka(maxQty)} ${unitName}).`;
       } else {
-        validEntries.push({ barangId: item.id, jumlah: parsedQty });
+        validEntries.push({
+          barangId: item.id,
+          jumlah: parsedQty,
+          ...(item.eceranConfig ? { satuan } : {}),
+        });
       }
     }
 
@@ -376,7 +558,7 @@ export function KasirView({
 
     const ok = await onRecordSales(validEntries, catatan.trim(), usedDate);
     if (ok) {
-      setSelectedQtyMap({});
+      setSelectedCartMap({});
       setCatatan('');
       setItemErrors({});
       setSubmitError(null);
@@ -557,6 +739,77 @@ export function KasirView({
           />
         )}
 
+        {items.length > 0 && (lowStockSummary.alertItems.length > 0 || showLowStockOnly) && (
+          <div
+            role="status"
+            className={`flex flex-col gap-2 border-b px-5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between ${
+              lowStockSummary.outOfStockItems.length > 0
+                ? 'border-red-200/80 bg-red-50/55 text-red-800'
+                : 'border-amber-200/80 bg-amber-50/65 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {lowStockSummary.outOfStockItems.length > 0 ? (
+                <AlertCircle className="h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              )}
+              <span>
+                <strong>Alert Stok:</strong>{' '}
+                {lowStockSummary.outOfStockItems.length > 0 && (
+                  <>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {formatAngka(lowStockSummary.outOfStockItems.length)}
+                    </span>{' '}
+                    habis
+                  </>
+                )}
+                {lowStockSummary.outOfStockItems.length > 0 &&
+                  lowStockSummary.lowStockItems.length > 0 && (
+                    <span aria-hidden="true"> · </span>
+                  )}
+                {lowStockSummary.lowStockItems.length > 0 && (
+                  <>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {formatAngka(lowStockSummary.lowStockItems.length)}
+                    </span>{' '}
+                    {lowStockSummary.hasCustomAlertItems ? (
+                      <>
+                        sisa sedikit (default ≤{' '}
+                        <span className="font-mono font-semibold tabular-nums">
+                          {formatAngka(lowStockSummary.threshold)}
+                        </span>{' '}
+                        / batas per produk)
+                      </>
+                    ) : (
+                      <>
+                        sisa ≤{' '}
+                        <span className="font-mono font-semibold tabular-nums">
+                          {formatAngka(lowStockSummary.threshold)}
+                        </span>{' '}
+                        unit
+                      </>
+                    )}
+                  </>
+                )}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowLowStockOnly((prev) => !prev)}
+              aria-pressed={showLowStockOnly}
+              className={`inline-flex min-h-[30px] shrink-0 items-center justify-center self-start whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors sm:self-auto ${
+                showLowStockOnly
+                  ? 'border-amber-700 bg-amber-700 text-white'
+                  : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-100/70'
+              }`}
+            >
+              {showLowStockOnly ? 'Tampilkan Semua Produk' : 'Lihat Stok Menipis'}
+            </button>
+          </div>
+        )}
+
         {items.length === 0 ? (
           <div className="px-6 py-12 text-center">
             <p className="text-sm font-medium text-slate-900">Belum ada barang terdaftar</p>
@@ -616,25 +869,66 @@ export function KasirView({
                     onClick={() => {
                       setProductSearch('');
                       setSelectedTag('');
+                      setShowLowStockOnly(false);
                     }}
                     className="mt-3 inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    Reset Filter & Pencarian
+                    Reset Filter &amp; Pencarian
                   </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   {filteredProducts.map((item) => {
-                    const isSelected = selectedQtyMap[item.id] !== undefined;
-                    const rawQty = selectedQtyMap[item.id] ?? '';
+                    const sel = selectedCartMap[item.id];
+                    const isSelected = sel !== undefined;
+                    const cfg = item.eceranConfig ?? null;
+                    const activeSatuan: SaleSatuanType = cfg ? sel?.satuan ?? 'batang' : 'bungkus';
+                    const rawQty = sel?.qtyRaw ?? '';
                     const parsedQty = isSelected ? parseJumlah(rawQty) : 0;
                     const numericQty =
                       parsedQty !== null && Number.isInteger(parsedQty) && parsedQty >= 0
                         ? parsedQty
                         : 0;
+                    const maxQty = getItemMaxQty(item, activeSatuan);
                     const errMsg = itemErrors[item.id];
                     const selisihUnit = hitungSelisihHarga(item.hargaJual, item.hargaModal);
-                    const outOfStock = item.stok <= 0;
+                    const stockStatus = getBarangLowStockStatus(item, lowStockThreshold);
+                    const outOfStock = stockStatus === 'habis';
+                    const isLowStock = stockStatus === 'menipis';
+
+                    const liveCalc =
+                      isSelected && cfg && numericQty > 0
+                        ? hitungPenjualanItem({
+                            hargaModal: item.hargaModal,
+                            hargaJual: item.hargaJual,
+                            qty: numericQty,
+                            satuan: activeSatuan,
+                            eceranConfig: cfg,
+                          })
+                        : null;
+
+                    let liveCalcNote = '';
+                    if (liveCalc && cfg) {
+                      if (activeSatuan === 'batang') {
+                        const parts: string[] = [];
+                        if (liveCalc.fullBungkusCount > 0) {
+                          parts.push(
+                            `${formatAngka(liveCalc.fullBungkusCount)} bks (harga bungkus)`
+                          );
+                        }
+                        if (liveCalc.paketCount > 0 && cfg.paketQty) {
+                          parts.push(
+                            `${formatAngka(liveCalc.paketCount * cfg.paketQty)} btg paket`
+                          );
+                        }
+                        if (liveCalc.batangEceranCount > 0) {
+                          parts.push(`${formatAngka(liveCalc.batangEceranCount)} btg`);
+                        }
+                        liveCalcNote = `${parts.join(' + ')} = ${formatRupiah(liveCalc.totalPenjualan)}`;
+                      } else {
+                        liveCalcNote = `${formatAngka(numericQty)} bks (${formatAngka(liveCalc.qtyBatang)} btg) = ${formatRupiah(liveCalc.totalPenjualan)}`;
+                      }
+                    }
 
                     return (
                       <div
@@ -646,7 +940,9 @@ export function KasirView({
                               ? 'border-red-400 bg-red-50/30'
                               : isSelected
                                 ? 'border-emerald-600 bg-emerald-50/35'
-                                : 'border-slate-200 bg-white hover:border-slate-300'
+                                : isLowStock
+                                  ? 'border-amber-200 bg-amber-50/25 hover:border-amber-300'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
                         }`}
                       >
                         <div>
@@ -672,37 +968,62 @@ export function KasirView({
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                             <span className="font-mono font-medium text-slate-800 tabular-nums">
                               {formatRupiah(item.hargaJual)}
+                              {cfg ? '/bks' : ''}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span>
                               Stok:{' '}
                               <span
-                                className={`font-mono font-medium tabular-nums ${
-                                  outOfStock ? 'text-red-600' : 'text-slate-700'
+                                className={`font-mono font-semibold tabular-nums ${
+                                  outOfStock
+                                    ? 'text-red-600'
+                                    : isLowStock
+                                      ? 'text-amber-700'
+                                      : 'text-slate-700 font-medium'
                                 }`}
                               >
-                                {outOfStock ? 'Habis' : formatAngka(item.stok)}
+                                {outOfStock ? 'Habis' : formatStokRokokDisplay(item)}
                               </span>
                             </span>
+                            {isLowStock && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    Sisa sedikit
+                                    {item.batasAlert !== null
+                                      ? ` (≤ ${formatAngka(item.batasAlert)}${cfg ? ' bks' : ''})`
+                                      : ''}
+                                  </span>
+                                </span>
+                              </>
+                            )}
                           </div>
 
-                          <p className="mt-1 text-xs text-slate-500">
-                            Untung/unit:{' '}
-                            <span
-                              className={`font-mono font-medium tabular-nums ${
-                                selisihUnit > 0
-                                  ? 'text-emerald-700'
-                                  : selisihUnit < 0
-                                    ? 'text-red-600'
-                                    : 'text-slate-600'
-                              }`}
-                            >
-                              {formatRupiah(selisihUnit)}
-                            </span>
-                          </p>
+                          {cfg ? (
+                            <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                              Ecer: {formatEceranRateSummary(cfg)}
+                            </p>
+                          ) : (
+                            <p className="mt-1 text-xs text-slate-500">
+                              Untung/unit:{' '}
+                              <span
+                                className={`font-mono font-medium tabular-nums ${
+                                  selisihUnit > 0
+                                    ? 'text-emerald-700'
+                                    : selisihUnit < 0
+                                      ? 'text-red-600'
+                                      : 'text-slate-600'
+                                }`}
+                              >
+                                {formatRupiah(selisihUnit)}
+                              </span>
+                            </p>
+                          )}
                         </div>
 
-                        <div className="mt-3 pt-2.5 border-t border-slate-100">
+                        <div className="mt-3 border-t border-slate-100 pt-2.5">
                           {outOfStock ? (
                             <span className="inline-flex min-h-[36px] w-full items-center justify-center rounded-lg border border-slate-200 bg-slate-100 px-3 text-xs font-medium text-slate-500">
                               Stok Habis
@@ -719,6 +1040,45 @@ export function KasirView({
                             </button>
                           ) : (
                             <div className="space-y-1.5">
+                              {cfg && (
+                                <div
+                                  role="group"
+                                  aria-label={`Pilih satuan jual ${item.nama}`}
+                                  className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5"
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={isSubmitting}
+                                    onClick={() => handleChangeSatuan(item, 'batang')}
+                                    aria-pressed={activeSatuan === 'batang'}
+                                    className={`min-h-[28px] rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                      activeSatuan === 'batang'
+                                        ? 'bg-white text-emerald-800 shadow-sm'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    Batang
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSubmitting || item.stok <= 0}
+                                    onClick={() => handleChangeSatuan(item, 'bungkus')}
+                                    aria-pressed={activeSatuan === 'bungkus'}
+                                    title={
+                                      item.stok <= 0
+                                        ? 'Stok bungkus utuh habis (hanya tersisa batang terbuka)'
+                                        : 'Jual per bungkus'
+                                    }
+                                    className={`min-h-[28px] rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                                      activeSatuan === 'bungkus'
+                                        ? 'bg-white text-emerald-800 shadow-sm'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    Bungkus
+                                  </button>
+                                </div>
+                              )}
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
@@ -748,7 +1108,7 @@ export function KasirView({
                                 <button
                                   type="button"
                                   onClick={() => handleStepQuantity(item, 1)}
-                                  disabled={isSubmitting || numericQty >= item.stok}
+                                  disabled={isSubmitting || numericQty >= maxQty}
                                   aria-label={`Tambah jumlah ${item.nama}`}
                                   className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600"
                                 >
@@ -764,6 +1124,11 @@ export function KasirView({
                                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
                               </div>
+                              {liveCalcNote && (
+                                <p className="font-mono text-[11px] font-medium text-emerald-800 tabular-nums">
+                                  {liveCalcNote}
+                                </p>
+                              )}
                               {errMsg && (
                                 <p
                                   role="alert"
@@ -793,7 +1158,7 @@ export function KasirView({
                   <p className="mt-0.5 text-xs text-slate-500">
                     {selectedEntries.length === 0
                       ? 'Belum ada produk yang dipilih'
-                      : `${formatAngka(totalsPreview.totalJenis)} jenis barang · ${formatAngka(totalsPreview.totalUnit)} unit`}
+                      : `${formatAngka(totalsPreview.totalJenis)} jenis barang · ${totalsPreview.unitSummaryLabel}`}
                   </p>
                 </div>
 
@@ -819,7 +1184,11 @@ export function KasirView({
                             {entry.item.nama}
                           </p>
                           <p className="mt-0.5 font-mono text-slate-500 tabular-nums">
-                            {entry.rawQty || '0'} × {formatRupiah(entry.item.hargaJual)}
+                            {entry.item.eceranConfig
+                              ? entry.satuan === 'batang'
+                                ? `${entry.rawQty || '0'} btg${entry.calc.fullBungkusCount > 0 ? ' (harga bungkus)' : ''}`
+                                : `${entry.rawQty || '0'} bks × ${formatRupiah(entry.item.hargaJual)}`
+                              : `${entry.rawQty || '0'} × ${formatRupiah(entry.item.hargaJual)}`}
                           </p>
                         </div>
                         <div className="shrink-0 text-right">
@@ -1016,23 +1385,25 @@ export function KasirView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredSales.map((sale) => (
-                  <tr key={sale.id} className="transition-colors hover:bg-slate-50/80">
-                    <td className="px-5 py-3 font-mono text-xs whitespace-nowrap text-slate-500 tabular-nums">
-                      {formatTanggalJam(sale.tanggal)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900">{sale.namaBarang}</div>
-                      {sale.catatan && (
-                        <div className="mt-0.5 text-xs text-slate-500">{sale.catatan}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums">
-                      {formatAngka(sale.jumlah)}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
-                      {formatRupiah(sale.totalPenjualan)}
-                    </td>
+                {filteredSales.map((sale) => {
+                  const cleanCatatan = decodeSaleCatatan(sale.catatan).cleanCatatan;
+                  return (
+                    <tr key={sale.id} className="transition-colors hover:bg-slate-50/80">
+                      <td className="px-5 py-3 font-mono text-xs whitespace-nowrap text-slate-500 tabular-nums">
+                        {formatTanggalJam(sale.tanggal)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{sale.namaBarang}</div>
+                        {cleanCatatan && (
+                          <div className="mt-0.5 text-xs text-slate-500">{cleanCatatan}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums">
+                        {formatSaleQtyDisplay(sale)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
+                        {formatRupiah(sale.totalPenjualan)}
+                      </td>
                     <td
                       className={`px-4 py-3 text-right font-mono font-medium tabular-nums ${
                         sale.totalKeuntungan > 0
@@ -1056,7 +1427,8 @@ export function KasirView({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

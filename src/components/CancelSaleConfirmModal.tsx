@@ -1,6 +1,11 @@
 import { AlertTriangle, X } from 'lucide-react';
 import { useEffect } from 'react';
-import { PenjualanItem, formatAngka, formatRupiah } from '../types/inventory';
+import {
+  PenjualanItem,
+  decodeSaleCatatan,
+  formatRupiah,
+  formatSaleQtyDisplay,
+} from '../types/inventory';
 
 interface CancelSaleConfirmModalProps {
   sale: PenjualanItem | null;
@@ -27,6 +32,9 @@ export function CancelSaleConfirmModal({
   }, [sale, onCancel]);
 
   if (!sale) return null;
+
+  const hasSaleMeta = Boolean(decodeSaleCatatan(sale.catatan).meta);
+  const qtyDisplay = formatSaleQtyDisplay(sale);
 
   return (
     <div
@@ -65,10 +73,10 @@ export function CancelSaleConfirmModal({
             <span className="font-semibold text-slate-900">&ldquo;{sale.namaBarang}&rdquo;</span>{' '}
             sebanyak{' '}
             <span className="font-mono font-medium text-slate-900 tabular-nums">
-              {formatAngka(sale.jumlah)}
-            </span>{' '}
-            unit ({formatRupiah(sale.totalPenjualan)}) akan dihapus, dan stok barang akan
-            dikembalikan ke Data Barang jika barang masih terdaftar.
+              {qtyDisplay}
+            </span>
+            {hasSaleMeta ? '' : ' unit'} ({formatRupiah(sale.totalPenjualan)}) akan dihapus, dan
+            stok barang akan dikembalikan ke Data Barang jika barang masih terdaftar.
           </p>
         </div>
 

@@ -7,6 +7,8 @@ import {
   SatuanBelanja,
   formatAngka,
   formatRupiah,
+  formatStokRokokDisplay,
+  getTotalBatang,
 } from '../types/inventory';
 
 export type { SatuanBelanja };
@@ -79,13 +81,20 @@ export function BelanjaGrosirModal({
   const [rowStates, setRowStates] = useState<Record<string, BelanjaRowState>>({});
   const [catatan, setCatatan] = useState('');
   const [showErrors, setShowErrors] = useState(false);
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [copyFormat, setCopyFormat] = useState<'stok' | 'qty' | 'lengkap'>('stok');
+  const [copyStatus, setCopyStatus] = useState<{
+    state: 'idle' | 'copied' | 'error';
+    label: string;
+  }>({ state: 'idle', label: '' });
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
 
   // Sinkronkan state baris saat daftar barang terpilih berubah atau modal dibuka
   useEffect(() => {
     if (!isOpen) {
       setShowErrors(false);
-      setCopyStatus('idle');
+      setCopyStatus({ state: 'idle', label: '' });
+      setCopiedRowId(null);
+      setCopyFormat('stok');
       setCatatan('');
       return;
     }
@@ -111,12 +120,20 @@ export function BelanjaGrosirModal({
   }, [isOpen, isSavingDraft, onClose]);
 
   useEffect(() => {
-    if (copyStatus !== 'copied') return;
+    if (copyStatus.state !== 'copied') return;
     const timer = window.setTimeout(() => {
-      setCopyStatus('idle');
+      setCopyStatus({ state: 'idle', label: '' });
     }, 4500);
     return () => window.clearTimeout(timer);
   }, [copyStatus]);
+
+  useEffect(() => {
+    if (!copiedRowId) return;
+    const timer = window.setTimeout(() => {
+      setCopiedRowId(null);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [copiedRowId]);
 
   const computedRows = useMemo(() => {
     return selectedItems.map((item) => {
@@ -172,6 +189,10 @@ export function BelanjaGrosirModal({
     const allComplete =
       computedRows.length > 0 && computedRows.every((row) => row.isValid);
 
+    const namaStokText = computedRows
+      .map((row) => `${row.item.nama} | Sisa Stok: ${formatStokRokokDisplay(row.item)}`)
+      .join('\n');
+
     const whatsappText = computedRows
       .filter((row) => row.isValid)
       .map(
@@ -180,19 +201,36 @@ export function BelanjaGrosirModal({
       )
       .join('\n');
 
+    const lengkapText = computedRows
+      .filter((row) => row.isValid)
+      .map(
+        (row) =>
+          `${row.item.nama} | ${formatAngka(row.validQty)} ${formatSatuanLabel(row.satuan)} | Sisa Stok: ${formatStokRokokDisplay(row.item)}`
+      )
+      .join('\n');
+
     return {
       totalBelanjaModal,
       totalBungkus,
       filledCount,
       allComplete,
+      namaStokText,
       whatsappText,
+      lengkapText,
     };
   }, [computedRows]);
 
   if (!isOpen) return null;
 
+  const activePreviewText =
+    copyFormat === 'stok'
+      ? summary.namaStokText
+      : copyFormat === 'lengkap'
+        ? summary.lengkapText
+        : summary.whatsappText;
+
   function handleQtyChange(barangId: string, qtyRaw: string) {
-    setCopyStatus('idle');
+    setCopyStatus({ state: 'idle', label: '' });
     setRowStates((prev) => ({
       ...prev,
       [barangId]: {
@@ -203,7 +241,7 @@ export function BelanjaGrosirModal({
   }
 
   function handleSatuanChange(barangId: string, satuan: SatuanBelanja) {
-    setCopyStatus('idle');
+    setCopyStatus({ state: 'idle', label: '' });
     setRowStates((prev) => ({
       ...prev,
       [barangId]: {
@@ -213,15 +251,79 @@ export function BelanjaGrosirModal({
     }));
   }
 
+  async function handleCopyNamaStok() {
+    if (!summary.namaStokText) return;
+    setCopyFormat('stok');
+    const ok = await copyTextToClipboard(summary.namaStokText);
+    setCopyStatus(
+      ok
+        ? {
+            state: 'copied',
+            label: 'Daftar nama barang beserta sisa stok berhasil disalin.',
+          }
+        : { state: 'error', label: '' }
+    );
+  }
+
+  async function handleCopyRowNamaStok(item: BarangItem) {
+    const stokLabel = formatStokRokokDisplay(item);
+    const line = `${item.nama} | Sisa Stok: ${stokLabel}`;
+    const ok = await copyTextToClipboard(line);
+    if (ok) {
+      setCopiedRowId(item.id);
+      setCopyStatus({
+        state: 'copied',
+        label: `"${item.nama}" (sisa stok ${stokLabel}) disalin.`,
+      });
+    } else {
+      setCopyStatus({ state: 'error', label: '' });
+    }
+  }
+
   async function handleCopyWhatsApp() {
     if (!summary.allComplete) {
       setShowErrors(true);
-      setCopyStatus('idle');
+      setCopyFormat('qty');
+      setCopyStatus({ state: 'idle', label: '' });
       return;
     }
 
     const ok = await copyTextToClipboard(summary.whatsappText);
-    setCopyStatus(ok ? 'copied' : 'error');
+    setCopyStatus(
+      ok
+        ? {
+            state: 'copied',
+            label:
+              'Teks daftar belanja & QTY berhasil disalin. Klik "Simpan sebagai Draft" agar nanti dapat diproses ke stok barang.',
+          }
+        : { state: 'error', label: '' }
+    );
+  }
+
+  async function handleCopyActivePreview() {
+    if (copyFormat === 'stok') {
+      await handleCopyNamaStok();
+      return;
+    }
+    if (!summary.allComplete) {
+      setShowErrors(true);
+      setCopyStatus({ state: 'idle', label: '' });
+      return;
+    }
+    const textToCopy =
+      copyFormat === 'lengkap' ? summary.lengkapText : summary.whatsappText;
+    const ok = await copyTextToClipboard(textToCopy);
+    setCopyStatus(
+      ok
+        ? {
+            state: 'copied',
+            label:
+              copyFormat === 'lengkap'
+                ? 'Daftar nama barang, QTY, dan sisa stok berhasil disalin.'
+                : 'Teks daftar belanja & QTY berhasil disalin.',
+          }
+        : { state: 'error', label: '' }
+    );
   }
 
   async function handleSaveAsDraft() {
@@ -255,7 +357,7 @@ export function BelanjaGrosirModal({
       }}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
+        className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header Modal */}
@@ -265,7 +367,7 @@ export function BelanjaGrosirModal({
               Daftar Belanja Grosir / Supplier
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Isi QTY belanja tiap barang, salin untuk WhatsApp, lalu simpan sebagai draft agar nanti bisa diteruskan ke stok barang.
+              Salin nama barang beserta sisa stok kapan saja, atau isi QTY belanja lalu simpan sebagai draft untuk diteruskan ke stok barang.
             </p>
           </div>
           <button
@@ -312,11 +414,11 @@ export function BelanjaGrosirModal({
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-slate-200">
-                <table className="w-full min-w-[580px] border-collapse text-left text-sm">
+                <table className="w-full min-w-[600px] border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-medium text-slate-600">
                       <th scope="col" className="px-4 py-3">
-                        Nama Barang
+                        Nama Barang &amp; Sisa Stok
                       </th>
                       <th scope="col" className="px-3 py-3">
                         QTY Belanja
@@ -335,21 +437,49 @@ export function BelanjaGrosirModal({
                   <tbody className="divide-y divide-slate-100">
                     {computedRows.map((row) => {
                       const hasError = showErrors && !row.isValid;
+                      const isRowCopied = copiedRowId === row.item.id;
                       return (
                         <tr key={row.item.id} className="align-top hover:bg-slate-50/60">
                           <td className="px-4 py-3">
-                            <p className="font-medium text-slate-900">{row.item.nama}</p>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              Modal/bks:{' '}
-                              <span className="font-mono text-slate-700 tabular-nums">
-                                {formatRupiah(row.item.hargaModal)}
-                              </span>
-                              <span aria-hidden="true"> · </span>
-                              Stok toko:{' '}
-                              <span className="font-mono text-slate-700 tabular-nums">
-                                {formatAngka(row.item.stok)}
-                              </span>
-                            </p>
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900">{row.item.nama}</p>
+                                <p className="mt-0.5 text-xs text-slate-500">
+                                  Sisa stok:{' '}
+                                  <span
+                                    className={`font-mono font-medium tabular-nums ${
+                                      getTotalBatang(row.item) <= 0 ? 'text-red-600' : 'text-slate-700'
+                                    }`}
+                                  >
+                                    {formatStokRokokDisplay(row.item)}
+                                  </span>
+                                  <span aria-hidden="true"> · </span>
+                                  Modal/bks:{' '}
+                                  <span className="font-mono text-slate-700 tabular-nums">
+                                    {formatRupiah(row.item.hargaModal)}
+                                  </span>
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyRowNamaStok(row.item)}
+                                title={`Salin "${row.item.nama} | Sisa Stok: ${formatStokRokokDisplay(row.item)}"`}
+                                aria-label={`Salin nama barang dan sisa stok ${row.item.nama}`}
+                                className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                              >
+                                {isRowCopied ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                                    <span className="text-emerald-800">Disalin</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" aria-hidden="true" />
+                                    <span>Salin</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           </td>
 
                           <td className="px-3 py-2.5">
@@ -432,19 +562,77 @@ export function BelanjaGrosirModal({
                 </table>
               </div>
 
-              {/* Ringkasan Total Belanja & Pratinjau WhatsApp */}
+              {/* Ringkasan Total Belanja & Pratinjau Salin */}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-                  <p className="text-xs font-medium text-slate-600">
-                    Pratinjau Teks untuk WhatsApp
-                  </p>
-                  {summary.whatsappText ? (
-                    <pre className="mt-2 max-h-36 overflow-y-auto whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-800">
-                      {summary.whatsappText}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-slate-700">
+                      Pratinjau Teks Salinan
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyActivePreview()}
+                      disabled={computedRows.length === 0 || isSavingDraft}
+                      className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50"
+                    >
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <span>Salin Pratinjau</span>
+                    </button>
+                  </div>
+
+                  <div
+                    role="tablist"
+                    aria-label="Pilih format teks salinan"
+                    className="mt-2.5 inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={copyFormat === 'stok'}
+                      onClick={() => setCopyFormat('stok')}
+                      className={`min-h-[28px] whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        copyFormat === 'stok'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Nama &amp; Sisa Stok
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={copyFormat === 'qty'}
+                      onClick={() => setCopyFormat('qty')}
+                      className={`min-h-[28px] whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        copyFormat === 'qty'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Nama &amp; QTY
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={copyFormat === 'lengkap'}
+                      onClick={() => setCopyFormat('lengkap')}
+                      className={`min-h-[28px] whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        copyFormat === 'lengkap'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      QTY &amp; Sisa Stok
+                    </button>
+                  </div>
+
+                  {activePreviewText ? (
+                    <pre className="mt-2.5 max-h-36 overflow-y-auto whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-800">
+                      {activePreviewText}
                     </pre>
                   ) : (
-                    <p className="mt-2 text-xs text-slate-400">
-                      Isi QTY barang di atas untuk melihat format teks (Nama Barang | QTY Satuan).
+                    <p className="mt-2.5 text-xs text-slate-400">
+                      Isi QTY barang di atas untuk melihat format teks yang menyertakan QTY belanja.
                     </p>
                   )}
                 </div>
@@ -484,23 +672,21 @@ export function BelanjaGrosirModal({
               className="flex items-center gap-1.5 text-xs font-medium text-red-600"
             >
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Lengkapi QTY semua barang terlebih dahulu sebelum menyalin atau menyimpan draft.</span>
+              <span>Lengkapi QTY semua barang terlebih dahulu sebelum menyalin QTY atau menyimpan draft.</span>
             </p>
           )}
 
-          {copyStatus === 'copied' && (
+          {copyStatus.state === 'copied' && (
             <p
               role="status"
               className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800"
             >
               <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                Teks daftar belanja berhasil disalin untuk WhatsApp. Klik &ldquo;Simpan sebagai Draft&rdquo; agar nanti dapat diproses ke stok barang.
-              </span>
+              <span>{copyStatus.label}</span>
             </p>
           )}
 
-          {copyStatus === 'error' && (
+          {copyStatus.state === 'error' && (
             <p
               role="alert"
               className="flex items-center gap-1.5 text-xs font-medium text-red-600"
@@ -512,7 +698,7 @@ export function BelanjaGrosirModal({
         </div>
 
         {/* Footer Modal */}
-        <div className="flex flex-col-reverse gap-2.5 border-t border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-end sm:px-6">
+        <div className="flex flex-col-reverse gap-2.5 border-t border-slate-200 px-5 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6">
           <button
             type="button"
             onClick={onClose}
@@ -521,35 +707,39 @@ export function BelanjaGrosirModal({
           >
             Tutup
           </button>
-          <button
-            type="button"
-            onClick={() => void handleCopyWhatsApp()}
-            disabled={computedRows.length === 0 || isSavingDraft}
-            className="inline-flex min-h-[40px] items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800 transition-colors hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
-          >
-            {copyStatus === 'copied' ? (
-              <>
-                <Check className="h-4 w-4" aria-hidden="true" />
-                <span>Berhasil Disalin</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-4 w-4" aria-hidden="true" />
-                <span>Salin Nama Produk &amp; QTY</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSaveAsDraft()}
-            disabled={computedRows.length === 0 || isSavingDraft}
-            className="inline-flex min-h-[40px] items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
-          >
-            <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
-            <span>{isSavingDraft ? 'Menyimpan Draft...' : 'Simpan sebagai Draft'}</span>
-          </button>
+
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+            <button
+              type="button"
+              onClick={() => void handleCopyNamaStok()}
+              disabled={computedRows.length === 0 || isSavingDraft}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            >
+              <Copy className="h-4 w-4" aria-hidden="true" />
+              <span>Salin Nama &amp; Sisa Stok</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyWhatsApp()}
+              disabled={computedRows.length === 0 || isSavingDraft}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800 transition-colors hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            >
+              <Copy className="h-4 w-4" aria-hidden="true" />
+              <span>Salin Nama &amp; QTY</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveAsDraft()}
+              disabled={computedRows.length === 0 || isSavingDraft}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            >
+              <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
+              <span>{isSavingDraft ? 'Menyimpan Draft...' : 'Simpan sebagai Draft'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
   );
 }
+

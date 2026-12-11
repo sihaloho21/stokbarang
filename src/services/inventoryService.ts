@@ -9,6 +9,7 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -17,18 +18,60 @@ import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   BarangItem,
   CreateDraftBelanjaItemPayload,
+  DEFAULT_LOW_STOCK_THRESHOLD,
   DraftBelanja,
   DraftBelanjaItem,
   JejakWacItem,
   JejakWacSumber,
   KoreksiHppMode,
+  MAX_LOW_STOCK_THRESHOLD,
+  MIN_LOW_STOCK_THRESHOLD,
+  MIN_PRODUCT_ALERT_THRESHOLD,
   PenjualanItem,
   SLOP_MULTIPLIER,
+  SYSTEM_CONFIG_DOC_PREFIX,
+  SaleSatuanType,
   SatuanBelanja,
   decodeKeteranganAndTags,
+  decodeSaleCatatan,
+  decodeSystemConfigDocument,
   encodeKeteranganWithTags,
+  encodeLowStockConfigPayload,
+  encodeSaleCatatanWithMeta,
+  getTotalBatang,
+  hitungPenjualanItem,
   hitungWac,
 } from '../types/inventory';
+import {
+  BONUS_KATEGORI_MAX_LENGTH,
+  BonusKategoriItem,
+  BonusRincianItem,
+  KaryawanInput,
+  KaryawanItem,
+  PAYROLL_BONUS_MAX,
+  PAYROLL_GAJI_MAX,
+  PenggajianInput,
+  PenggajianItem,
+  cleanSingleLine,
+  decodePayrollDocument,
+  encodeBonusKategoriPayload,
+  encodeKaryawanRecordPayloads,
+  encodePenggajianRecordPayloads,
+  normalizeBonusRincian,
+  sumBonusRincian,
+  summarizeBonusKategori,
+} from '../types/payroll';
+import {
+  BiayaOperasionalInput,
+  BiayaOperasionalItem,
+  OPERASIONAL_JUMLAH_MAX,
+  OPERASIONAL_KATEGORI_MAX_LENGTH,
+  OperasionalKategoriItem,
+  decodeOperasionalDocument,
+  encodeBiayaOperasionalPayload,
+  encodeOperasionalKategoriPayload,
+  isValidCalendarDate,
+} from '../types/operasional';
 
 const BARANG_COLLECTION = 'barang';
 const PENJUALAN_COLLECTION = 'penjualan';
@@ -106,6 +149,8 @@ export function subscribeBarang(
           stok: typeof data.stok === 'number' ? data.stok : 0,
           keterangan: decoded.keterangan,
           tags: decoded.tags,
+          batasAlert: decoded.batasAlert,
+          eceranConfig: decoded.eceranConfig,
           _createdMs: timestampToMillis(data.createdAt),
         };
       });
@@ -171,40 +216,176 @@ export function subscribePenjualan(
 export function subscribeDraftBelanja(
   uid: string,
   onData: (drafts: DraftBelanja[]) => void,
-  onError: (err: Error) => void
+  onError: (err: Error) => void,
+  onPayrollData?: (payroll: {
+    karyawan: KaryawanItem[];
+    penggajian: PenggajianItem[];
+    bonusKategori: BonusKategoriItem[];
+  }) => void,
+  onOperasionalData?: (operasional: {
+    biayaOperasional: BiayaOperasionalItem[];
+    operasionalKategori: OperasionalKategoriItem[];
+  }) => void,
+  onConfigData?: (config: {
+    lowStockThreshold: number;
+    configDocId: string | null;
+  }) => void
 ): () => void {
   const q = query(
     collection(db, DRAFT_BELANJA_COLLECTION),
     where('ownerId', '==', uid),
-    limit(100)
+    limit(1000)
   );
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const mapped: Array<DraftBelanja & { _createdMs: number }> = snapshot.docs.map(
-        (docSnap) => {
-          const data = docSnap.data();
-          const status = data.status === 'selesai' ? 'selesai' : 'draft';
-          const approvedIso = timestampToIso(data.approvedAt);
-          return {
-            id: docSnap.id,
-            catatan: typeof data.catatan === 'string' ? data.catatan : '',
-            status,
-            itemCount: typeof data.itemCount === 'number' ? data.itemCount : 0,
-            totalBungkus: typeof data.totalBungkus === 'number' ? data.totalBungkus : 0,
-            totalBelanjaModal:
-              typeof data.totalBelanjaModal === 'number' ? data.totalBelanjaModal : 0,
-            createdAtIso: timestampToIso(data.createdAt),
-            updatedAtIso: timestampToIso(data.updatedAt),
-            approvedAtIso: approvedIso || null,
-            _createdMs: timestampToMillis(data.createdAt),
-          };
-        }
-      );
+      const mappedDrafts: Array<DraftBelanja & { _createdMs: number }> = [];
+      const mappedKaryawan: KaryawanItem[] = [];
+      const mappedPenggajian: Array<PenggajianItem & { _createdMs: number }> = [];
+      const mappedBonusKategori: BonusKategoriItem[] = [];
+      const mappedBiayaOperasional: Array<BiayaOperasionalItem & { _createdMs: number }> = [];
+      const mappedOperasionalKategori: OperasionalKategoriItem[] = [];
+      let lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD;
+      let configDocId: string | null = null;
+      const pendingExtensions: Array<{
+        parentId: string;
+        extId: string;
+        bonusRincian: BonusRincianItem[];
+      }> = [];
 
-      mapped.sort((a, b) => b._createdMs - a._createdMs);
-      onData(mapped.map(({ _createdMs: _unused, ...draft }) => draft));
+      for (const docSnap of snapshot.docs) {
+        const data = docSnap.data();
+        const createdMs = timestampToMillis(data.createdAt);
+        const createdAtIso = timestampToIso(data.createdAt);
+
+        const decodedConfig = decodeSystemConfigDocument(docSnap.id, data);
+        if (decodedConfig) {
+          lowStockThreshold = decodedConfig.lowStockThreshold;
+          configDocId = docSnap.id;
+          continue;
+        }
+
+        const decodedOperasional = decodeOperasionalDocument(docSnap.id, data, createdAtIso);
+        if (decodedOperasional.kind === 'operasionalKategori') {
+          mappedOperasionalKategori.push(decodedOperasional.item);
+          continue;
+        }
+        if (decodedOperasional.kind === 'biayaOperasional') {
+          mappedBiayaOperasional.push({ ...decodedOperasional.item, _createdMs: createdMs });
+          continue;
+        }
+
+        const decodedPayroll = decodePayrollDocument(docSnap.id, data, createdAtIso);
+
+        if (decodedPayroll.kind === 'bonusKategori') {
+          mappedBonusKategori.push(decodedPayroll.item);
+          continue;
+        }
+        if (decodedPayroll.kind === 'pext') {
+          pendingExtensions.push({
+            parentId: decodedPayroll.parentId,
+            extId: decodedPayroll.extId,
+            bonusRincian: decodedPayroll.bonusRincian,
+          });
+          continue;
+        }
+        if (decodedPayroll.kind === 'karyawan') {
+          mappedKaryawan.push(decodedPayroll.item);
+          continue;
+        }
+        if (decodedPayroll.kind === 'penggajian') {
+          mappedPenggajian.push({ ...decodedPayroll.item, _createdMs: createdMs });
+          continue;
+        }
+
+        const status = data.status === 'selesai' ? 'selesai' : 'draft';
+        const approvedIso = timestampToIso(data.approvedAt);
+        mappedDrafts.push({
+          id: docSnap.id,
+          catatan: typeof data.catatan === 'string' ? data.catatan : '',
+          status,
+          itemCount: typeof data.itemCount === 'number' ? data.itemCount : 0,
+          totalBungkus: typeof data.totalBungkus === 'number' ? data.totalBungkus : 0,
+          totalBelanjaModal:
+            typeof data.totalBelanjaModal === 'number' ? data.totalBelanjaModal : 0,
+          createdAtIso,
+          updatedAtIso: timestampToIso(data.updatedAt),
+          approvedAtIso: approvedIso || null,
+          _createdMs: createdMs,
+        });
+      }
+
+      if (pendingExtensions.length > 0) {
+        const karyawanMap = new Map(mappedKaryawan.map((emp) => [emp.id, emp]));
+        const penggajianMap = new Map(mappedPenggajian.map((rec) => [rec.id, rec]));
+
+        for (const ext of pendingExtensions) {
+          const emp = karyawanMap.get(ext.parentId);
+          if (emp) {
+            emp.extIds.push(ext.extId);
+            emp.bonusRincianDefault = normalizeBonusRincian([
+              ...emp.bonusRincianDefault,
+              ...ext.bonusRincian,
+            ]);
+            emp.bonusDefault = sumBonusRincian(emp.bonusRincianDefault);
+            emp.kategoriBonusDefault = summarizeBonusKategori(emp.bonusRincianDefault);
+            continue;
+          }
+
+          const rec = penggajianMap.get(ext.parentId);
+          if (rec) {
+            rec.extIds.push(ext.extId);
+            rec.bonusRincian = normalizeBonusRincian([
+              ...rec.bonusRincian,
+              ...ext.bonusRincian,
+            ]);
+            rec.bonus = sumBonusRincian(rec.bonusRincian);
+            rec.kategoriBonus = summarizeBonusKategori(rec.bonusRincian);
+            rec.totalGaji = Math.max(0, rec.gajiPokok + rec.bonus - rec.potongan);
+          }
+        }
+      }
+
+      mappedDrafts.sort((a, b) => b._createdMs - a._createdMs);
+      onData(mappedDrafts.map(({ _createdMs: _unused, ...draft }) => draft));
+
+      if (onPayrollData) {
+        mappedKaryawan.sort((a, b) => {
+          if (a.aktif !== b.aktif) return a.aktif ? -1 : 1;
+          return a.nama.localeCompare(b.nama, 'id-ID');
+        });
+        mappedPenggajian.sort(
+          (a, b) =>
+            b.periode.localeCompare(a.periode) ||
+            b._createdMs - a._createdMs ||
+            a.namaKaryawan.localeCompare(b.namaKaryawan, 'id-ID')
+        );
+        mappedBonusKategori.sort((a, b) => a.nama.localeCompare(b.nama, 'id-ID'));
+        onPayrollData({
+          karyawan: mappedKaryawan,
+          penggajian: mappedPenggajian.map(({ _createdMs: _unused, ...rec }) => rec),
+          bonusKategori: mappedBonusKategori,
+        });
+      }
+
+      if (onOperasionalData) {
+        mappedBiayaOperasional.sort(
+          (a, b) =>
+            b.tanggal.localeCompare(a.tanggal) ||
+            b._createdMs - a._createdMs ||
+            a.nama.localeCompare(b.nama, 'id-ID')
+        );
+        mappedOperasionalKategori.sort((a, b) => a.nama.localeCompare(b.nama, 'id-ID'));
+        onOperasionalData({
+          biayaOperasional: mappedBiayaOperasional.map(({ _createdMs: _unused, ...rec }) => rec),
+          operasionalKategori: mappedOperasionalKategori,
+        });
+      }
+
+      if (onConfigData) {
+        onConfigData({ lowStockThreshold, configDocId });
+      }
     },
     (error) => {
       try {
@@ -584,6 +765,12 @@ export async function approveDraftBelanjaInDb(
           typeof liveData.hargaModal === 'number' ? liveData.hargaModal : 0;
         const liveNama =
           typeof liveData.nama === 'string' && liveData.nama ? liveData.nama : info.nama;
+        const decodedLive = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
+        const effectiveOldStok = decodedLive.eceranConfig
+          ? liveStok +
+            decodedLive.eceranConfig.sisaBatang /
+              decodedLive.eceranConfig.isiPerBungkus
+          : liveStok;
 
         const nextStok = liveStok + info.bungkus;
         if (nextStok > BARANG_STOK_MAX) {
@@ -594,7 +781,7 @@ export async function approveDraftBelanjaInDb(
 
         const hargaBeliBaru = Math.round(info.totalCost / info.bungkus);
         const hppBaru = hitungWac({
-          stokLama: liveStok,
+          stokLama: effectiveOldStok,
           hppLama: liveModal,
           qtyBaru: info.bungkus,
           hargaBeliBaru,
@@ -793,6 +980,12 @@ export async function koreksiHppResmiInDb(
       const liveStok = typeof data.stok === 'number' ? data.stok : 0;
       const liveModal = typeof data.hargaModal === 'number' ? data.hargaModal : 0;
       const liveNama = typeof data.nama === 'string' ? data.nama : '';
+      const decodedLive = decodeKeteranganAndTags(data.keterangan, data.tags);
+      const effectiveOldStok = decodedLive.eceranConfig
+        ? liveStok +
+          decodedLive.eceranConfig.sisaBatang /
+            decodedLive.eceranConfig.isiPerBungkus
+        : liveStok;
 
       let qtyMasuk = 0;
       let stokSesudah = liveStok;
@@ -812,7 +1005,7 @@ export async function koreksiHppResmiInDb(
           throw new Error(`Stok "${liveNama}" melebihi batas maksimum penyimpanan.`);
         }
         hppBaru = hitungWac({
-          stokLama: liveStok,
+          stokLama: effectiveOldStok,
           hppLama: liveModal,
           qtyBaru: qtyMasuk,
           hargaBeliBaru: params.hargaBeliBaru,
@@ -911,11 +1104,13 @@ export async function createBarangInDb(
   const encodedKeterangan = encodeKeteranganWithTags(
     data.keterangan,
     data.tags,
-    BARANG_KETERANGAN_MAX_LENGTH
+    BARANG_KETERANGAN_MAX_LENGTH,
+    data.batasAlert,
+    data.eceranConfig ?? null
   );
   if (encodedKeterangan.tooLong) {
     throw new Error(
-      `Gabungan keterangan dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
+      `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
     );
   }
   const batch = writeBatch(db);
@@ -961,11 +1156,13 @@ export async function updateBarangInDb(
   const encodedKeterangan = encodeKeteranganWithTags(
     data.keterangan,
     data.tags,
-    BARANG_KETERANGAN_MAX_LENGTH
+    BARANG_KETERANGAN_MAX_LENGTH,
+    data.batasAlert,
+    data.eceranConfig ?? null
   );
   if (encodedKeterangan.tooLong) {
     throw new Error(
-      `Gabungan keterangan dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
+      `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
     );
   }
 
@@ -984,6 +1181,64 @@ export async function updateBarangInDb(
   }
 }
 
+export async function updateBarangBatasAlertInDb(
+  barangId: string,
+  batasAlert: number | null
+): Promise<void> {
+  if (
+    batasAlert !== null &&
+    (!Number.isFinite(batasAlert) ||
+      !Number.isInteger(batasAlert) ||
+      batasAlert < MIN_PRODUCT_ALERT_THRESHOLD ||
+      batasAlert > MAX_LOW_STOCK_THRESHOLD)
+  ) {
+    throw new Error(
+      `Batas alert produk harus bilangan bulat antara ${MIN_PRODUCT_ALERT_THRESHOLD} sampai ${MAX_LOW_STOCK_THRESHOLD} unit.`
+    );
+  }
+
+  const path = `${BARANG_COLLECTION}/${barangId}`;
+  const barangRef = doc(db, BARANG_COLLECTION, barangId);
+
+  try {
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(barangRef);
+      if (!snap.exists()) {
+        throw new Error('Barang tidak ditemukan di database.');
+      }
+      const liveData = snap.data();
+      const decoded = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
+      const encoded = encodeKeteranganWithTags(
+        decoded.keterangan,
+        decoded.tags,
+        BARANG_KETERANGAN_MAX_LENGTH,
+        batasAlert,
+        decoded.eceranConfig
+      );
+      if (encoded.tooLong) {
+        throw new Error(
+          `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
+        );
+      }
+
+      transaction.update(barangRef, {
+        keterangan: encoded.value,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('tidak ditemukan') ||
+        error.message.includes('Gabungan keterangan') ||
+        error.message.includes('Batas alert produk'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteBarangFromDb(barangId: string): Promise<void> {
   const path = `${BARANG_COLLECTION}/${barangId}`;
   try {
@@ -996,35 +1251,58 @@ export async function deleteBarangFromDb(barangId: string): Promise<void> {
 export async function recordSalesBatchInDb(
   uid: string,
   items: BarangItem[],
-  entries: Array<{ barangId: string; jumlah: number }>,
+  entries: Array<{ barangId: string; jumlah: number; satuan?: SaleSatuanType }>,
   catatan: string,
   tanggalIso: string
-): Promise<{ countJenis: number; totalUnits: number; singleNama?: string }> {
+): Promise<{
+  countJenis: number;
+  totalUnits: number;
+  singleNama?: string;
+  singleSatuanLabel?: string;
+}> {
   const itemMap = new Map(items.map((item) => [item.id, item]));
-  const totalRequestedByBarang = new Map<string, number>();
+  const groupedEntries = new Map<
+    string,
+    Array<{ jumlah: number; satuan: SaleSatuanType }>
+  >();
 
   for (const entry of entries) {
     if (entry.jumlah <= 0 || !Number.isInteger(entry.jumlah)) {
       throw new Error('Jumlah terjual tidak valid.');
     }
-    totalRequestedByBarang.set(
-      entry.barangId,
-      (totalRequestedByBarang.get(entry.barangId) ?? 0) + entry.jumlah
-    );
+    const existing = groupedEntries.get(entry.barangId) ?? [];
+    const satuan: SaleSatuanType = entry.satuan === 'batang' ? 'batang' : 'bungkus';
+    existing.push({ jumlah: entry.jumlah, satuan });
+    groupedEntries.set(entry.barangId, existing);
   }
 
-  if (totalRequestedByBarang.size === 0) {
+  if (groupedEntries.size === 0) {
     throw new Error('Pilih minimal satu barang terlebih dahulu.');
   }
 
-  if (totalRequestedByBarang.size > 200) {
+  if (groupedEntries.size > 200) {
     throw new Error('Maksimal 200 jenis barang dalam satu pencatatan.');
   }
 
-  for (const [barangId, totalJumlah] of totalRequestedByBarang.entries()) {
+  for (const [barangId, entryList] of groupedEntries.entries()) {
     const target = itemMap.get(barangId);
-    if (!target || totalJumlah > target.stok) {
+    if (!target) {
       throw new Error('Stok barang tidak mencukupi.');
+    }
+    if (target.eceranConfig) {
+      const isi = target.eceranConfig.isiPerBungkus;
+      const neededBatang = entryList.reduce(
+        (sum, e) => sum + (e.satuan === 'batang' ? e.jumlah : e.jumlah * isi),
+        0
+      );
+      if (neededBatang > getTotalBatang(target)) {
+        throw new Error('Stok barang tidak mencukupi.');
+      }
+    } else {
+      const neededUnits = entryList.reduce((sum, e) => sum + e.jumlah, 0);
+      if (neededUnits > target.stok) {
+        throw new Error('Stok barang tidak mencukupi.');
+      }
     }
   }
 
@@ -1033,7 +1311,7 @@ export async function recordSalesBatchInDb(
 
   try {
     return await runTransaction(db, async (transaction) => {
-      const requestedList = Array.from(totalRequestedByBarang.entries());
+      const requestedList = Array.from(groupedEntries.entries());
       const barangRefs = requestedList.map(([barangId]) =>
         doc(db, BARANG_COLLECTION, barangId)
       );
@@ -1043,10 +1321,11 @@ export async function recordSalesBatchInDb(
 
       let totalUnits = 0;
       let singleNama: string | undefined;
+      let singleSatuanLabel: string | undefined;
       let countJenis = 0;
 
       for (let i = 0; i < requestedList.length; i += 1) {
-        const [, totalJumlah] = requestedList[i];
+        const [, entryList] = requestedList[i];
         const snap = barangSnaps[i];
         if (!snap.exists()) {
           throw new Error('Salah satu barang tidak lagi tersedia di database.');
@@ -1059,49 +1338,143 @@ export async function recordSalesBatchInDb(
           typeof liveData.hargaModal === 'number' ? liveData.hargaModal : 0;
         const liveJual =
           typeof liveData.hargaJual === 'number' ? liveData.hargaJual : 0;
-
-        if (totalJumlah > liveStok) {
-          throw new Error(
-            `Stok barang "${liveNama || 'terpilih'}" tidak mencukupi (tersisa ${liveStok}).`
-          );
-        }
+        const decodedLive = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
+        const eceranCfg = decodedLive.eceranConfig;
 
         countJenis += 1;
-        totalUnits += totalJumlah;
         if (countJenis === 1) {
           singleNama = liveNama;
         }
 
-        transaction.update(barangRefs[i], {
-          stok: liveStok - totalJumlah,
-          updatedAt: serverTimestamp(),
-        });
+        if (eceranCfg) {
+          const isi = eceranCfg.isiPerBungkus;
+          const liveTotalBatang = liveStok * isi + eceranCfg.sisaBatang;
+          const totalBatangNeeded = entryList.reduce(
+            (sum, e) => sum + (e.satuan === 'batang' ? e.jumlah : e.jumlah * isi),
+            0
+          );
 
-        const saleId = generateRecordId();
-        const saleRef = doc(db, PENJUALAN_COLLECTION, saleId);
-        transaction.set(saleRef, {
-          ownerId: uid,
-          barangId: snap.id,
-          namaBarang: liveNama.slice(0, BARANG_NAMA_MAX_LENGTH),
-          hargaModal: liveModal,
-          hargaJual: liveJual,
-          jumlah: totalJumlah,
-          totalPenjualan: liveJual * totalJumlah,
-          totalKeuntungan: (liveJual - liveModal) * totalJumlah,
-          catatan: safeCatatan,
-          tanggal: safeTanggal,
-          createdAt: serverTimestamp(),
-        });
+          if (totalBatangNeeded > liveTotalBatang) {
+            throw new Error(
+              `Stok barang "${liveNama || 'terpilih'}" tidak mencukupi (tersisa ${liveStok} bks + ${eceranCfg.sisaBatang} btg).`
+            );
+          }
+
+          const remBatang = liveTotalBatang - totalBatangNeeded;
+          const nextStok = Math.floor(remBatang / isi);
+          const nextSisaBatang = remBatang % isi;
+
+          const encodedKet = encodeKeteranganWithTags(
+            decodedLive.keterangan,
+            decodedLive.tags,
+            BARANG_KETERANGAN_MAX_LENGTH,
+            decodedLive.batasAlert,
+            {
+              ...eceranCfg,
+              sisaBatang: nextSisaBatang,
+            }
+          );
+          if (encodedKet.tooLong) {
+            throw new Error(
+              `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
+            );
+          }
+
+          transaction.update(barangRefs[i], {
+            stok: nextStok,
+            keterangan: encodedKet.value,
+            updatedAt: serverTimestamp(),
+          });
+
+          for (const entry of entryList) {
+            const calc = hitungPenjualanItem({
+              hargaModal: liveModal,
+              hargaJual: liveJual,
+              qty: entry.jumlah,
+              satuan: entry.satuan,
+              eceranConfig: eceranCfg,
+            });
+            totalUnits += entry.jumlah;
+            if (countJenis === 1 && entryList.length === 1) {
+              singleSatuanLabel = calc.satuan === 'batang' ? 'batang' : 'bungkus';
+            }
+
+            const saleId = generateRecordId();
+            const saleRef = doc(db, PENJUALAN_COLLECTION, saleId);
+            const saleCatatan = encodeSaleCatatanWithMeta(
+              safeCatatan,
+              {
+                unit: calc.satuan,
+                qtyBatang: calc.qtyBatang,
+                isiPerBungkus: isi,
+              },
+              PENJUALAN_CATATAN_MAX_LENGTH
+            );
+            const unitModal =
+              calc.satuan === 'batang'
+                ? Math.round((liveModal / isi) * 100) / 100
+                : liveModal;
+            const unitJual =
+              calc.satuan === 'batang'
+                ? Math.round((calc.totalPenjualan / entry.jumlah) * 100) / 100
+                : liveJual;
+
+            transaction.set(saleRef, {
+              ownerId: uid,
+              barangId: snap.id,
+              namaBarang: liveNama.slice(0, BARANG_NAMA_MAX_LENGTH),
+              hargaModal: unitModal,
+              hargaJual: unitJual,
+              jumlah: entry.jumlah,
+              totalPenjualan: calc.totalPenjualan,
+              totalKeuntungan: calc.totalKeuntungan,
+              catatan: saleCatatan,
+              tanggal: safeTanggal,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } else {
+          const totalJumlah = entryList.reduce((sum, e) => sum + e.jumlah, 0);
+          if (totalJumlah > liveStok) {
+            throw new Error(
+              `Stok barang "${liveNama || 'terpilih'}" tidak mencukupi (tersisa ${liveStok}).`
+            );
+          }
+
+          totalUnits += totalJumlah;
+
+          transaction.update(barangRefs[i], {
+            stok: liveStok - totalJumlah,
+            updatedAt: serverTimestamp(),
+          });
+
+          const saleId = generateRecordId();
+          const saleRef = doc(db, PENJUALAN_COLLECTION, saleId);
+          transaction.set(saleRef, {
+            ownerId: uid,
+            barangId: snap.id,
+            namaBarang: liveNama.slice(0, BARANG_NAMA_MAX_LENGTH),
+            hargaModal: liveModal,
+            hargaJual: liveJual,
+            jumlah: totalJumlah,
+            totalPenjualan: liveJual * totalJumlah,
+            totalKeuntungan: (liveJual - liveModal) * totalJumlah,
+            catatan: safeCatatan,
+            tanggal: safeTanggal,
+            createdAt: serverTimestamp(),
+          });
+        }
       }
 
-      return { countJenis, totalUnits, singleNama };
+      return { countJenis, totalUnits, singleNama, singleSatuanLabel };
     });
   } catch (error) {
     if (
       error instanceof Error &&
       (error.message.includes('Stok barang') ||
         error.message.includes('tidak lagi tersedia') ||
-        error.message.includes('tidak valid'))
+        error.message.includes('tidak valid') ||
+        error.message.includes('Gabungan keterangan'))
     ) {
       throw error;
     }
@@ -1125,21 +1498,71 @@ export async function cancelSaleBatchInDb(
         throw new Error('Catatan penjualan ini sudah dibatalkan sebelumnya.');
       }
 
+      const liveSaleData = saleSnap.data();
       const liveSaleJumlah =
-        typeof saleSnap.data().jumlah === 'number'
-          ? saleSnap.data().jumlah
+        typeof liveSaleData.jumlah === 'number'
+          ? liveSaleData.jumlah
           : sale.jumlah;
+      const liveSaleCatatan =
+        typeof liveSaleData.catatan === 'string'
+          ? liveSaleData.catatan
+          : sale.catatan;
+      const saleMeta = decodeSaleCatatan(liveSaleCatatan).meta;
 
       if (barangRef) {
         const barangSnap = await transaction.get(barangRef);
         if (barangSnap.exists()) {
+          const liveBarangData = barangSnap.data();
           const liveStok =
-            typeof barangSnap.data().stok === 'number' ? barangSnap.data().stok : 0;
-          const restoredStok = Math.min(BARANG_STOK_MAX, liveStok + liveSaleJumlah);
-          transaction.update(barangRef, {
-            stok: restoredStok,
-            updatedAt: serverTimestamp(),
-          });
+            typeof liveBarangData.stok === 'number' ? liveBarangData.stok : 0;
+          const decodedBarang = decodeKeteranganAndTags(
+            liveBarangData.keterangan,
+            liveBarangData.tags
+          );
+          const eceranCfg = decodedBarang.eceranConfig;
+
+          if (eceranCfg) {
+            const isi = eceranCfg.isiPerBungkus;
+            const qtyBatangToRestore = saleMeta
+              ? saleMeta.qtyBatang
+              : liveSaleJumlah * isi;
+            const currentTotalBatang = liveStok * isi + eceranCfg.sisaBatang;
+            const restoredTotalBatang = Math.min(
+              BARANG_STOK_MAX * isi,
+              currentTotalBatang + qtyBatangToRestore
+            );
+            const nextStok = Math.floor(restoredTotalBatang / isi);
+            const nextSisaBatang = restoredTotalBatang % isi;
+
+            const encodedKet = encodeKeteranganWithTags(
+              decodedBarang.keterangan,
+              decodedBarang.tags,
+              BARANG_KETERANGAN_MAX_LENGTH,
+              decodedBarang.batasAlert,
+              {
+                ...eceranCfg,
+                sisaBatang: nextSisaBatang,
+              }
+            );
+            if (!encodedKet.tooLong) {
+              transaction.update(barangRef, {
+                stok: nextStok,
+                keterangan: encodedKet.value,
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              transaction.update(barangRef, {
+                stok: Math.min(BARANG_STOK_MAX, nextStok),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } else {
+            const restoredStok = Math.min(BARANG_STOK_MAX, liveStok + liveSaleJumlah);
+            transaction.update(barangRef, {
+              stok: restoredStok,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       }
 
@@ -1152,3 +1575,584 @@ export async function cancelSaleBatchInDb(
     handleFirestoreError(error, OperationType.WRITE, `${PENJUALAN_COLLECTION}/${sale.id}`);
   }
 }
+
+function generateCompactPayrollId(prefix: 'emp' | 'pay' | 'bcat' | 'pext'): string {
+  const timePart = Date.now().toString(36);
+  const randPart = Math.random().toString(36).slice(2, 7);
+  return `${prefix}-${timePart}-${randPart}`;
+}
+
+function validateAndPackKaryawan(parentId: string, input: KaryawanInput): {
+  mainCatatan: string;
+  overflowPayloads: string[];
+  totalBonus: number;
+  roundedGaji: number;
+} {
+  if (!cleanSingleLine(input.nama)) {
+    throw new Error('Nama karyawan wajib diisi.');
+  }
+  if (!Number.isFinite(input.gajiPokok) || input.gajiPokok < 0 || input.gajiPokok > PAYROLL_GAJI_MAX) {
+    throw new Error('Gaji pokok karyawan tidak valid.');
+  }
+  const roundedGaji = Math.round(input.gajiPokok);
+
+  for (const item of input.bonusRincianDefault) {
+    if (!Number.isFinite(item.jumlah) || item.jumlah < 0 || !Number.isInteger(Math.round(item.jumlah))) {
+      throw new Error('Nominal bonus tetap harus berupa angka yang valid.');
+    }
+  }
+  const normalizedBonus = normalizeBonusRincian(input.bonusRincianDefault);
+  const totalBonus = sumBonusRincian(normalizedBonus);
+  if (totalBonus > PAYROLL_BONUS_MAX) {
+    throw new Error('Total bonus tetap melebihi batas maksimum.');
+  }
+
+  const packed = encodeKaryawanRecordPayloads(parentId, {
+    ...input,
+    gajiPokok: roundedGaji,
+    bonusRincianDefault: normalizedBonus,
+  });
+  if (packed.baseTooLong) {
+    throw new Error('Data karyawan terlalu panjang untuk disimpan.');
+  }
+  return {
+    mainCatatan: packed.mainCatatan,
+    overflowPayloads: packed.overflowPayloads,
+    totalBonus,
+    roundedGaji,
+  };
+}
+
+function validateAndPackPenggajian(parentId: string, input: PenggajianInput): {
+  mainCatatan: string;
+  overflowPayloads: string[];
+  totalBonus: number;
+  roundedGaji: number;
+} {
+  if (!cleanSingleLine(input.namaKaryawan)) {
+    throw new Error('Nama karyawan wajib diisi.');
+  }
+  if (!/^\d{4}-\d{2}$/.test(input.periode.trim())) {
+    throw new Error('Periode penggajian tidak valid.');
+  }
+  if (!Number.isFinite(input.gajiPokok) || input.gajiPokok < 0 || input.gajiPokok > PAYROLL_GAJI_MAX) {
+    throw new Error('Nominal gaji pokok tidak valid.');
+  }
+  const roundedGaji = Math.round(input.gajiPokok);
+
+  for (const item of input.bonusRincian) {
+    if (!Number.isFinite(item.jumlah) || item.jumlah < 0) {
+      throw new Error('Nominal bonus tidak valid.');
+    }
+  }
+  const normalizedBonus = normalizeBonusRincian(input.bonusRincian);
+  const totalBonus = sumBonusRincian(normalizedBonus);
+  if (totalBonus > PAYROLL_BONUS_MAX) {
+    throw new Error('Total nominal bonus melebihi batas maksimum.');
+  }
+
+  if (!Number.isFinite(input.potongan) || input.potongan < 0) {
+    throw new Error('Nominal potongan tidak valid.');
+  }
+  const roundedPotongan = Math.round(input.potongan);
+  if (roundedPotongan > roundedGaji + totalBonus) {
+    throw new Error('Potongan tidak boleh melebihi total gaji dan bonus.');
+  }
+
+  const packed = encodePenggajianRecordPayloads(parentId, {
+    ...input,
+    gajiPokok: roundedGaji,
+    potongan: roundedPotongan,
+    bonusRincian: normalizedBonus,
+  });
+  if (packed.baseTooLong) {
+    throw new Error('Catatan atau detail penggajian terlalu panjang.');
+  }
+  return {
+    mainCatatan: packed.mainCatatan,
+    overflowPayloads: packed.overflowPayloads,
+    totalBonus,
+    roundedGaji,
+  };
+}
+
+export async function createKaryawanInDb(uid: string, input: KaryawanInput): Promise<void> {
+  const id = generateCompactPayrollId('emp');
+  const { mainCatatan, overflowPayloads, totalBonus, roundedGaji } = validateAndPackKaryawan(
+    id,
+    input
+  );
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+    ownerId: uid,
+    catatan: mainCatatan,
+    status: 'draft',
+    itemCount: input.aktif ? 1 : 0,
+    totalBungkus: totalBonus,
+    totalBelanjaModal: roundedGaji,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  for (const extPayload of overflowPayloads) {
+    const extId = generateCompactPayrollId('pext');
+    batch.set(doc(db, DRAFT_BELANJA_COLLECTION, extId), {
+      ownerId: uid,
+      catatan: extPayload,
+      status: 'draft',
+      itemCount: 0,
+      totalBungkus: 0,
+      totalBelanjaModal: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateKaryawanInDb(
+  uid: string,
+  id: string,
+  input: KaryawanInput,
+  existingExtIds: string[] = []
+): Promise<void> {
+  const { mainCatatan, overflowPayloads, totalBonus, roundedGaji } = validateAndPackKaryawan(
+    id,
+    input
+  );
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+    catatan: mainCatatan,
+    itemCount: input.aktif ? 1 : 0,
+    totalBungkus: totalBonus,
+    totalBelanjaModal: roundedGaji,
+    updatedAt: serverTimestamp(),
+  });
+
+  for (const extId of existingExtIds) {
+    batch.delete(doc(db, DRAFT_BELANJA_COLLECTION, extId));
+  }
+  for (const extPayload of overflowPayloads) {
+    const extId = generateCompactPayrollId('pext');
+    batch.set(doc(db, DRAFT_BELANJA_COLLECTION, extId), {
+      ownerId: uid,
+      catatan: extPayload,
+      status: 'draft',
+      itemCount: 0,
+      totalBungkus: 0,
+      totalBelanjaModal: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteKaryawanInDb(
+  id: string,
+  existingExtIds: string[] = []
+): Promise<void> {
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, DRAFT_BELANJA_COLLECTION, id));
+  for (const extId of existingExtIds) {
+    batch.delete(doc(db, DRAFT_BELANJA_COLLECTION, extId));
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createPenggajianInDb(uid: string, input: PenggajianInput): Promise<void> {
+  const id = generateCompactPayrollId('pay');
+  const { mainCatatan, overflowPayloads, totalBonus, roundedGaji } = validateAndPackPenggajian(
+    id,
+    input
+  );
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+    ownerId: uid,
+    catatan: mainCatatan,
+    status: 'draft',
+    itemCount: input.status === 'dibayar' ? 1 : 0,
+    totalBungkus: totalBonus,
+    totalBelanjaModal: roundedGaji,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  for (const extPayload of overflowPayloads) {
+    const extId = generateCompactPayrollId('pext');
+    batch.set(doc(db, DRAFT_BELANJA_COLLECTION, extId), {
+      ownerId: uid,
+      catatan: extPayload,
+      status: 'draft',
+      itemCount: 0,
+      totalBungkus: 0,
+      totalBelanjaModal: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function createBatchPenggajianInDb(
+  uid: string,
+  entries: PenggajianInput[]
+): Promise<number> {
+  if (entries.length === 0) return 0;
+
+  const writes: Array<{ id: string; data: Record<string, unknown> }> = [];
+  for (const entry of entries) {
+    const id = generateCompactPayrollId('pay');
+    const packed = validateAndPackPenggajian(id, entry);
+    writes.push({
+      id,
+      data: {
+        ownerId: uid,
+        catatan: packed.mainCatatan,
+        status: 'draft',
+        itemCount: entry.status === 'dibayar' ? 1 : 0,
+        totalBungkus: packed.totalBonus,
+        totalBelanjaModal: packed.roundedGaji,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+    });
+    for (const extPayload of packed.overflowPayloads) {
+      const extId = generateCompactPayrollId('pext');
+      writes.push({
+        id: extId,
+        data: {
+          ownerId: uid,
+          catatan: extPayload,
+          status: 'draft',
+          itemCount: 0,
+          totalBungkus: 0,
+          totalBelanjaModal: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  const MAX_BATCH_OPS = 400;
+  try {
+    for (let i = 0; i < writes.length; i += MAX_BATCH_OPS) {
+      const chunk = writes.slice(i, i + MAX_BATCH_OPS);
+      const batch = writeBatch(db);
+      for (const writeOp of chunk) {
+        batch.set(doc(db, DRAFT_BELANJA_COLLECTION, writeOp.id), writeOp.data);
+      }
+      await batch.commit();
+    }
+    return entries.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, DRAFT_BELANJA_COLLECTION);
+  }
+}
+
+export async function updatePenggajianInDb(
+  uid: string,
+  id: string,
+  input: PenggajianInput,
+  existingExtIds: string[] = []
+): Promise<void> {
+  const { mainCatatan, overflowPayloads, totalBonus, roundedGaji } = validateAndPackPenggajian(
+    id,
+    input
+  );
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+    catatan: mainCatatan,
+    itemCount: input.status === 'dibayar' ? 1 : 0,
+    totalBungkus: totalBonus,
+    totalBelanjaModal: roundedGaji,
+    updatedAt: serverTimestamp(),
+  });
+
+  for (const extId of existingExtIds) {
+    batch.delete(doc(db, DRAFT_BELANJA_COLLECTION, extId));
+  }
+  for (const extPayload of overflowPayloads) {
+    const extId = generateCompactPayrollId('pext');
+    batch.set(doc(db, DRAFT_BELANJA_COLLECTION, extId), {
+      ownerId: uid,
+      catatan: extPayload,
+      status: 'draft',
+      itemCount: 0,
+      totalBungkus: 0,
+      totalBelanjaModal: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePenggajianInDb(
+  id: string,
+  existingExtIds: string[] = []
+): Promise<void> {
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, DRAFT_BELANJA_COLLECTION, id));
+  for (const extId of existingExtIds) {
+    batch.delete(doc(db, DRAFT_BELANJA_COLLECTION, extId));
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createBonusKategoriInDb(uid: string, nama: string): Promise<string> {
+  const cleanNama = cleanSingleLine(nama).slice(0, BONUS_KATEGORI_MAX_LENGTH);
+  if (!cleanNama) {
+    throw new Error('Nama kategori bonus wajib diisi.');
+  }
+  const { encodedCatatan, tooLong } = encodeBonusKategoriPayload(cleanNama);
+  if (tooLong) {
+    throw new Error('Nama kategori bonus terlalu panjang.');
+  }
+  const id = generateCompactPayrollId('bcat');
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  try {
+    await setDoc(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+      ownerId: uid,
+      catatan: encodedCatatan,
+      status: 'draft',
+      itemCount: 0,
+      totalBungkus: 0,
+      totalBelanjaModal: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return cleanNama;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteBonusKategoriInDb(id: string): Promise<void> {
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, DRAFT_BELANJA_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function generateCompactOperasionalId(prefix: 'opx' | 'ocat'): string {
+  const timePart = Date.now().toString(36);
+  const randPart = Math.random().toString(36).slice(2, 7);
+  return `${prefix}-${timePart}-${randPart}`;
+}
+
+function validateAndPackBiayaOperasional(input: BiayaOperasionalInput): {
+  encodedCatatan: string;
+  roundedJumlah: number;
+} {
+  if (!cleanSingleLine(input.nama)) {
+    throw new Error('Nama atau keperluan biaya wajib diisi.');
+  }
+  if (!isValidCalendarDate(input.tanggal)) {
+    throw new Error('Tanggal biaya operasional tidak valid.');
+  }
+  if (
+    !Number.isFinite(input.jumlah) ||
+    input.jumlah < 1 ||
+    input.jumlah > OPERASIONAL_JUMLAH_MAX
+  ) {
+    throw new Error('Nominal biaya operasional harus minimal Rp 1.');
+  }
+  const roundedJumlah = Math.round(input.jumlah);
+  const { encodedCatatan, tooLong } = encodeBiayaOperasionalPayload({
+    ...input,
+    jumlah: roundedJumlah,
+  });
+  if (tooLong) {
+    throw new Error('Detail atau catatan biaya operasional terlalu panjang.');
+  }
+  return { encodedCatatan, roundedJumlah };
+}
+
+export async function createBiayaOperasionalInDb(
+  uid: string,
+  input: BiayaOperasionalInput
+): Promise<void> {
+  const { encodedCatatan, roundedJumlah } = validateAndPackBiayaOperasional(input);
+  const id = generateCompactOperasionalId('opx');
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  try {
+    await setDoc(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+      ownerId: uid,
+      catatan: encodedCatatan,
+      status: 'draft',
+      itemCount: 1,
+      totalBungkus: 0,
+      totalBelanjaModal: roundedJumlah,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateBiayaOperasionalInDb(
+  id: string,
+  input: BiayaOperasionalInput
+): Promise<void> {
+  const { encodedCatatan, roundedJumlah } = validateAndPackBiayaOperasional(input);
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  try {
+    await updateDoc(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+      catatan: encodedCatatan,
+      totalBelanjaModal: roundedJumlah,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteBiayaOperasionalInDb(id: string): Promise<void> {
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, DRAFT_BELANJA_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createOperasionalKategoriInDb(
+  uid: string,
+  nama: string
+): Promise<string> {
+  const cleanNama = cleanSingleLine(nama).slice(0, OPERASIONAL_KATEGORI_MAX_LENGTH);
+  if (!cleanNama) {
+    throw new Error('Nama kategori biaya wajib diisi.');
+  }
+  const { encodedCatatan, tooLong } = encodeOperasionalKategoriPayload(cleanNama);
+  if (tooLong) {
+    throw new Error('Nama kategori biaya terlalu panjang.');
+  }
+  const id = generateCompactOperasionalId('ocat');
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+
+  try {
+    await setDoc(doc(db, DRAFT_BELANJA_COLLECTION, id), {
+      ownerId: uid,
+      catatan: encodedCatatan,
+      status: 'draft',
+      itemCount: 0,
+      totalBungkus: 0,
+      totalBelanjaModal: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return cleanNama;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteOperasionalKategoriInDb(id: string): Promise<void> {
+  const path = `${DRAFT_BELANJA_COLLECTION}/${id}`;
+  try {
+    await deleteDoc(doc(db, DRAFT_BELANJA_COLLECTION, id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveLowStockThresholdInDb(
+  uid: string,
+  threshold: number,
+  existingDocId: string | null
+): Promise<string> {
+  if (
+    !Number.isFinite(threshold) ||
+    !Number.isInteger(threshold) ||
+    threshold < MIN_LOW_STOCK_THRESHOLD ||
+    threshold > MAX_LOW_STOCK_THRESHOLD
+  ) {
+    throw new Error(
+      `Batas stok minimal harus bilangan bulat antara ${MIN_LOW_STOCK_THRESHOLD} sampai ${MAX_LOW_STOCK_THRESHOLD} unit.`
+    );
+  }
+
+  const sanitizedUidPart = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'store';
+  const targetDocId = existingDocId || `${SYSTEM_CONFIG_DOC_PREFIX}stok-${sanitizedUidPart}`;
+  const configRef = doc(db, DRAFT_BELANJA_COLLECTION, targetDocId);
+  const encodedCatatan = encodeLowStockConfigPayload(threshold);
+
+  try {
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(configRef);
+      if (snap.exists()) {
+        transaction.update(configRef, {
+          catatan: encodedCatatan,
+          totalBungkus: threshold,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        transaction.set(configRef, {
+          ownerId: uid,
+          catatan: encodedCatatan,
+          status: 'draft',
+          itemCount: 0,
+          totalBungkus: threshold,
+          totalBelanjaModal: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+    return targetDocId;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `${DRAFT_BELANJA_COLLECTION}/${targetDocId}`
+    );
+  }
+}
+

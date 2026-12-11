@@ -13,6 +13,7 @@
 10. `Barang.hargaModal` is protected from casual form edits; it can only change via restock (`stok + hargaModal`) or official HPP correction (`Koreksi HPP Resmi`), accompanied by an immutable `JejakWac` audit entry.
 11. `JejakWac` documents are strictly append-only (`allow update: if false; allow delete: if false;`) and must reference a valid `Barang` owned by `request.auth.uid`.
 12. `Barang.tags` (up to 10 tags, max 30 chars each) are serialized within `Barang.keterangan` (<= 500 chars total) to remain compatible with the existing 8-field `Barang` Firestore schema.
+13. `Karyawan` (`emp-*`), `Penggajian` (`pay-*`), `BonusKategori` (`bcat-*`), and multi-category bonus overflow (`pext-*`) records are persisted under `draftBelanja` (`status: 'draft'`) owned by `request.auth.uid`, with compact JSON metadata `<= 200` chars in `catatan` and validated numeric bounds matching `isValidDraftBelanja`.
 
 ## 2. Adversarial Payloads (Dirty Dozen)
 1. Unauthenticated read/write on `/barang/{id}` -> `PERMISSION_DENIED`

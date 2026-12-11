@@ -17,7 +17,10 @@ import {
   SatuanBelanja,
   formatAngka,
   formatRupiah,
+  formatStokRokokDisplay,
   formatTanggalJam,
+  getEffectiveStokBungkus,
+  getTotalBatang,
   hitungWac,
 } from '../types/inventory';
 
@@ -115,7 +118,9 @@ export function DraftBelanjaModal({
   const [removingItemId, setRemovingItemId] = useState<string | null>(null);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
+  const [copyFormat, setCopyFormat] = useState<'qty' | 'stok' | 'lengkap'>('qty');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
 
   const isReadOnly = draft?.status === 'selesai';
 
@@ -132,7 +137,9 @@ export function DraftBelanjaModal({
       setRemovingItemId(null);
       setConfirmDeleteDraft(false);
       setShowErrors(false);
+      setCopyFormat('qty');
       setCopyStatus('idle');
+      setCopiedRowId(null);
       return;
     }
 
@@ -143,7 +150,9 @@ export function DraftBelanjaModal({
     setInitialCatatan(draftCatatan);
     setConfirmDeleteDraft(false);
     setShowErrors(false);
+    setCopyFormat('qty');
     setCopyStatus('idle');
+    setCopiedRowId(null);
 
     fetchDraftBelanjaItems(uid, draftId)
       .then((fetched) => {
@@ -187,6 +196,12 @@ export function DraftBelanjaModal({
     return () => window.clearTimeout(timer);
   }, [copyStatus]);
 
+  useEffect(() => {
+    if (!copiedRowId) return;
+    const timer = window.setTimeout(() => setCopiedRowId(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [copiedRowId]);
+
   const catalogMap = useMemo(
     () => new Map(catalogItems.map((item) => [item.id, item])),
     [catalogItems]
@@ -223,7 +238,7 @@ export function DraftBelanjaModal({
       const estimatedWac =
         isValid && liveCatalogItem
           ? hitungWac({
-              stokLama: liveCatalogItem.stok,
+              stokLama: getEffectiveStokBungkus(liveCatalogItem),
               hppLama: liveCatalogItem.hargaModal,
               qtyBaru: totalBungkus,
               hargaBeliBaru: validHargaBeli,
@@ -298,6 +313,27 @@ export function DraftBelanjaModal({
       )
       .join('\n');
 
+    const namaStokText = computedRows
+      .map((row) => {
+        const stokStr =
+          row.liveCatalogItem !== undefined
+            ? formatStokRokokDisplay(row.liveCatalogItem)
+            : 'Tidak ada';
+        return `${row.base.namaBarang} | Sisa Stok: ${stokStr}`;
+      })
+      .join('\n');
+
+    const lengkapText = computedRows
+      .filter((row) => row.isQtyValid)
+      .map((row) => {
+        const stokStr =
+          row.liveCatalogItem !== undefined
+            ? formatStokRokokDisplay(row.liveCatalogItem)
+            : 'Tidak ada';
+        return `${row.base.namaBarang} | ${formatAngka(row.validQty)} ${formatSatuanLabel(row.satuan)} | Sisa Stok: ${stokStr}`;
+      })
+      .join('\n');
+
     return {
       totalBungkus,
       totalModal,
@@ -305,10 +341,19 @@ export function DraftBelanjaModal({
       hasDirtyRow,
       allValid,
       whatsappText,
+      namaStokText,
+      lengkapText,
     };
   }, [computedRows, catatan, initialCatatan]);
 
   if (!draft) return null;
+
+  const activeCopyText =
+    copyFormat === 'stok'
+      ? summary.namaStokText
+      : copyFormat === 'lengkap'
+        ? summary.lengkapText
+        : summary.whatsappText;
 
   function handleQtyChange(itemId: string, qtyRaw: string) {
     setRows((prev) =>
@@ -393,9 +438,23 @@ export function DraftBelanjaModal({
   }
 
   async function handleCopy() {
-    if (!summary.whatsappText) return;
-    const ok = await copyTextToClipboard(summary.whatsappText);
+    if (!activeCopyText) return;
+    const ok = await copyTextToClipboard(activeCopyText);
     setCopyStatus(ok ? 'copied' : 'error');
+  }
+
+  async function handleCopyRowNamaStok(
+    rowId: string,
+    namaBarang: string,
+    liveItem?: BarangItem
+  ) {
+    const stokLabel = liveItem !== undefined ? formatStokRokokDisplay(liveItem) : 'Tidak ada';
+    const ok = await copyTextToClipboard(`${namaBarang} | Sisa Stok: ${stokLabel}`);
+    if (ok) {
+      setCopiedRowId(rowId);
+    } else {
+      setCopyStatus('error');
+    }
   }
 
   return (
@@ -549,22 +608,57 @@ export function DraftBelanjaModal({
                           }`}
                         >
                           <td className="px-4 py-3">
-                            <p className="font-medium text-slate-900">
-                              {row.base.namaBarang}
-                            </p>
-                            {currentHpp !== undefined && currentStok !== undefined && (
-                              <p className="mt-0.5 text-xs text-slate-500">
-                                HPP saat ini:{' '}
-                                <span className="font-mono text-slate-700 tabular-nums">
-                                  {formatRupiah(currentHpp)}
-                                </span>
-                                <span aria-hidden="true"> · </span>
-                                Stok:{' '}
-                                <span className="font-mono text-slate-700 tabular-nums">
-                                  {formatAngka(currentStok)}
-                                </span>
-                              </p>
-                            )}
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900">
+                                  {row.base.namaBarang}
+                                </p>
+                                {currentHpp !== undefined && row.liveCatalogItem !== undefined && (
+                                  <p className="mt-0.5 text-xs text-slate-500">
+                                    Sisa stok:{' '}
+                                    <span
+                                      className={`font-mono font-medium tabular-nums ${
+                                        getTotalBatang(row.liveCatalogItem) <= 0
+                                          ? 'text-red-600'
+                                          : 'text-slate-700'
+                                      }`}
+                                    >
+                                      {formatStokRokokDisplay(row.liveCatalogItem)}
+                                    </span>
+                                    <span aria-hidden="true"> · </span>
+                                    HPP saat ini:{' '}
+                                    <span className="font-mono text-slate-700 tabular-nums">
+                                      {formatRupiah(currentHpp)}
+                                    </span>
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyRowNamaStok(
+                                    row.base.id,
+                                    row.base.namaBarang,
+                                    row.liveCatalogItem
+                                  )
+                                }
+                                title={`Salin nama barang & sisa stok ${row.base.namaBarang}`}
+                                aria-label={`Salin nama barang dan sisa stok ${row.base.namaBarang}`}
+                                className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                              >
+                                {copiedRowId === row.base.id ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                                    <span className="text-emerald-800">Disalin</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" aria-hidden="true" />
+                                    <span>Salin</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
                             {isMissingInCatalog && !isReadOnly && (
                               <p
                                 role="alert"
@@ -680,9 +774,13 @@ export function DraftBelanjaModal({
                                 <p className="font-mono text-sm font-semibold text-emerald-700 tabular-nums">
                                   +{formatAngka(row.totalBungkus)} bks
                                 </p>
-                                {!isReadOnly && currentStok !== undefined && (
+                                {!isReadOnly && row.liveCatalogItem !== undefined && (
                                   <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-                                    Stok jadi {formatAngka(currentStok + row.totalBungkus)}
+                                    Stok jadi{' '}
+                                    {formatStokRokokDisplay({
+                                      stok: row.liveCatalogItem.stok + row.totalBungkus,
+                                      eceranConfig: row.liveCatalogItem.eceranConfig,
+                                    })}
                                   </p>
                                 )}
                                 {!isReadOnly && row.estimatedWac !== null && (
@@ -735,15 +833,15 @@ export function DraftBelanjaModal({
               {/* Ringkasan & Salin Ulang */}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-medium text-slate-600">
-                      Daftar Produk (Format WhatsApp)
+                      Daftar Produk (Format Salinan)
                     </p>
                     <button
                       type="button"
                       onClick={() => void handleCopy()}
-                      disabled={!summary.whatsappText}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                      disabled={!activeCopyText}
+                      className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50"
                     >
                       {copyStatus === 'copied' ? (
                         <>
@@ -758,8 +856,62 @@ export function DraftBelanjaModal({
                       )}
                     </button>
                   </div>
-                  <pre className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-800">
-                    {summary.whatsappText || '—'}
+                  <div
+                    role="tablist"
+                    aria-label="Pilih format salinan draft"
+                    className="mt-2.5 inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={copyFormat === 'qty'}
+                      onClick={() => {
+                        setCopyFormat('qty');
+                        setCopyStatus('idle');
+                      }}
+                      className={`min-h-[28px] whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        copyFormat === 'qty'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Nama &amp; QTY
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={copyFormat === 'stok'}
+                      onClick={() => {
+                        setCopyFormat('stok');
+                        setCopyStatus('idle');
+                      }}
+                      className={`min-h-[28px] whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        copyFormat === 'stok'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Nama &amp; Sisa Stok
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={copyFormat === 'lengkap'}
+                      onClick={() => {
+                        setCopyFormat('lengkap');
+                        setCopyStatus('idle');
+                      }}
+                      className={`min-h-[28px] whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        copyFormat === 'lengkap'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      QTY &amp; Sisa Stok
+                    </button>
+                  </div>
+                  <pre className="mt-2.5 max-h-32 overflow-y-auto whitespace-pre-wrap font-mono text-xs leading-relaxed text-slate-800">
+                    {activeCopyText || '—'}
                   </pre>
                 </div>
 
