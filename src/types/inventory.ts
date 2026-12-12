@@ -1124,3 +1124,760 @@ export function formatTanggalJam(isoDate: string): string {
     minute: '2-digit',
   }).format(date);
 }
+
+export function formatTanggalLengkap(dateStr: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) return dateStr;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(date.getTime())) return dateStr;
+  return new Intl.DateTimeFormat('id-ID', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+}
+
+export function parseInputDateToLocalDate(dateStr: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) return new Date();
+  const parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+export function formatAngkaDesimal(value: number, maxFractionDigits = 1): string {
+  if (!Number.isFinite(value)) return '0';
+  return new Intl.NumberFormat('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxFractionDigits,
+  }).format(value);
+}
+
+export function formatBungkusDanSlop(totalBungkus: number): string {
+  const rounded = Math.max(0, Math.round(totalBungkus));
+  if (rounded >= SLOP_MULTIPLIER) {
+    const slop = Math.floor(rounded / SLOP_MULTIPLIER);
+    const sisaBks = rounded % SLOP_MULTIPLIER;
+    if (sisaBks === 0) {
+      return `${formatAngka(rounded)} bks (${formatAngka(slop)} slop)`;
+    }
+    return `${formatAngka(rounded)} bks (${formatAngka(slop)} slop + ${formatAngka(sisaBks)} bks)`;
+  }
+  return `${formatAngka(rounded)} bks`;
+}
+
+export type DailyCategoryScope = 'semua' | 'tanpa-kategori' | 'kategori-tertentu';
+
+export interface DailyCategoryStat {
+  key: string;
+  label: string;
+  isUntagged: boolean;
+  totalTransaksi: number;
+  totalUnit: number;
+  totalBungkus: number;
+  totalBatang: number;
+  totalPlain: number;
+  unitLabel: string;
+  totalOmset: number;
+  totalModal: number;
+  totalKeuntungan: number;
+}
+
+export interface DailyProductStat {
+  key: string;
+  barangId: string;
+  namaBarang: string;
+  tags: string[];
+  totalTransaksi: number;
+  totalUnit: number;
+  totalBungkus: number;
+  totalBatang: number;
+  totalPlain: number;
+  unitLabel: string;
+  totalOmset: number;
+  totalModal: number;
+  totalKeuntungan: number;
+}
+
+export interface DailySalesAggregate {
+  dateStr: string;
+  scopeLabel: string;
+  totalTransaksi: number;
+  totalUnit: number;
+  unitLabel: string;
+  totalOmset: number;
+  totalModal: number;
+  totalKeuntungan: number;
+  categoryBreakdown: DailyCategoryStat[];
+  productBreakdown: DailyProductStat[];
+  allDayTransaksi: number;
+  allDayOmset: number;
+  allDayKeuntungan: number;
+  allDayUnit: number;
+  allDayUnitLabel: string;
+}
+
+function buildCombinedUnitLabel(params: {
+  totalUnit: number;
+  totalBungkus: number;
+  totalBatang: number;
+  totalPlain: number;
+}): string {
+  const parts: string[] = [];
+  if (params.totalBungkus > 0) parts.push(`${formatAngka(params.totalBungkus)} bks`);
+  if (params.totalBatang > 0) parts.push(`${formatAngka(params.totalBatang)} btg`);
+  if (parts.length > 0 && params.totalPlain === 0) {
+    return parts.join(' + ');
+  }
+  if (parts.length > 0 && params.totalPlain > 0) {
+    return [`${formatAngka(params.totalPlain)} unit`, ...parts].join(' + ');
+  }
+  return `${formatAngka(params.totalUnit)} unit`;
+}
+
+export function isProductRokok(item: Pick<BarangItem, 'tags' | 'eceranConfig'>): boolean {
+  if (item.eceranConfig) return true;
+  return item.tags.some((tag) => tag.toLowerCase().includes('rokok'));
+}
+
+export function hitungRingkasanHarian(params: {
+  sales: PenjualanItem[];
+  items: BarangItem[];
+  dateStr: string;
+  scope: DailyCategoryScope;
+  selectedTags: string[];
+}): DailySalesAggregate {
+  const refDate = parseInputDateToLocalDate(params.dateStr);
+  const itemById = new Map<string, BarangItem>(params.items.map((item) => [item.id, item]));
+  const itemByName = new Map<string, BarangItem>(
+    params.items.map((item) => [item.nama.trim().toLowerCase(), item])
+  );
+
+  const selectedTagKeys = new Set(params.selectedTags.map((t) => t.trim().toLowerCase()));
+
+  const daySales = params.sales.filter((sale) => isSameLocalDate(sale.tanggal, refDate));
+
+  let allDayTransaksi = 0;
+  let allDayOmset = 0;
+  let allDayKeuntungan = 0;
+  let allDayUnit = 0;
+  let allDayBks = 0;
+  let allDayBtg = 0;
+  let allDayPlain = 0;
+
+  let filteredTransaksi = 0;
+  let filteredOmset = 0;
+  let filteredModal = 0;
+  let filteredKeuntungan = 0;
+  let filteredUnit = 0;
+  let filteredBks = 0;
+  let filteredBtg = 0;
+  let filteredPlain = 0;
+
+  const categoryMap = new Map<
+    string,
+    {
+      key: string;
+      label: string;
+      isUntagged: boolean;
+      totalTransaksi: number;
+      totalUnit: number;
+      totalBungkus: number;
+      totalBatang: number;
+      totalPlain: number;
+      totalOmset: number;
+      totalModal: number;
+      totalKeuntungan: number;
+    }
+  >();
+
+  const productMap = new Map<
+    string,
+    {
+      key: string;
+      barangId: string;
+      namaBarang: string;
+      tags: string[];
+      totalTransaksi: number;
+      totalUnit: number;
+      totalBungkus: number;
+      totalBatang: number;
+      totalPlain: number;
+      totalOmset: number;
+      totalModal: number;
+      totalKeuntungan: number;
+    }
+  >();
+
+  for (const sale of daySales) {
+    const matchedItem =
+      itemById.get(sale.barangId) ?? itemByName.get(sale.namaBarang.trim().toLowerCase());
+    const tags = matchedItem?.tags ?? [];
+    const { meta } = decodeSaleCatatan(sale.catatan);
+    const addBks = meta && meta.unit === 'bungkus' ? sale.jumlah : 0;
+    const addBtg = meta && meta.unit === 'batang' ? sale.jumlah : 0;
+    const addPlain = !meta ? sale.jumlah : 0;
+    const modal = Math.round(sale.totalPenjualan - sale.totalKeuntungan);
+
+    allDayTransaksi += 1;
+    allDayOmset += sale.totalPenjualan;
+    allDayKeuntungan += sale.totalKeuntungan;
+    allDayUnit += sale.jumlah;
+    allDayBks += addBks;
+    allDayBtg += addBtg;
+    allDayPlain += addPlain;
+
+    const categoryEntries =
+      tags.length === 0
+        ? [{ key: '__untagged__', label: 'Tanpa Kategori', isUntagged: true }]
+        : tags.map((tag) => ({
+            key: tag.toLowerCase(),
+            label: tag,
+            isUntagged: false,
+          }));
+
+    for (const cat of categoryEntries) {
+      const existingCat = categoryMap.get(cat.key);
+      if (existingCat) {
+        existingCat.totalTransaksi += 1;
+        existingCat.totalUnit += sale.jumlah;
+        existingCat.totalBungkus += addBks;
+        existingCat.totalBatang += addBtg;
+        existingCat.totalPlain += addPlain;
+        existingCat.totalOmset += sale.totalPenjualan;
+        existingCat.totalModal += modal;
+        existingCat.totalKeuntungan += sale.totalKeuntungan;
+      } else {
+        categoryMap.set(cat.key, {
+          key: cat.key,
+          label: cat.label,
+          isUntagged: cat.isUntagged,
+          totalTransaksi: 1,
+          totalUnit: sale.jumlah,
+          totalBungkus: addBks,
+          totalBatang: addBtg,
+          totalPlain: addPlain,
+          totalOmset: sale.totalPenjualan,
+          totalModal: modal,
+          totalKeuntungan: sale.totalKeuntungan,
+        });
+      }
+    }
+
+    let matchesScope = false;
+    if (params.scope === 'semua') {
+      matchesScope = true;
+    } else if (params.scope === 'tanpa-kategori') {
+      matchesScope = tags.length === 0;
+    } else if (params.scope === 'kategori-tertentu') {
+      if (selectedTagKeys.size > 0) {
+        matchesScope = tags.some((tag) => selectedTagKeys.has(tag.toLowerCase()));
+      }
+    }
+
+    if (!matchesScope) continue;
+
+    filteredTransaksi += 1;
+    filteredOmset += sale.totalPenjualan;
+    filteredModal += modal;
+    filteredKeuntungan += sale.totalKeuntungan;
+    filteredUnit += sale.jumlah;
+    filteredBks += addBks;
+    filteredBtg += addBtg;
+    filteredPlain += addPlain;
+
+    const prodKey = sale.barangId || sale.namaBarang.trim().toLowerCase();
+    const existingProd = productMap.get(prodKey);
+    if (existingProd) {
+      existingProd.totalTransaksi += 1;
+      existingProd.totalUnit += sale.jumlah;
+      existingProd.totalBungkus += addBks;
+      existingProd.totalBatang += addBtg;
+      existingProd.totalPlain += addPlain;
+      existingProd.totalOmset += sale.totalPenjualan;
+      existingProd.totalModal += modal;
+      existingProd.totalKeuntungan += sale.totalKeuntungan;
+    } else {
+      productMap.set(prodKey, {
+        key: prodKey,
+        barangId: sale.barangId,
+        namaBarang: sale.namaBarang,
+        tags,
+        totalTransaksi: 1,
+        totalUnit: sale.jumlah,
+        totalBungkus: addBks,
+        totalBatang: addBtg,
+        totalPlain: addPlain,
+        totalOmset: sale.totalPenjualan,
+        totalModal: modal,
+        totalKeuntungan: sale.totalKeuntungan,
+      });
+    }
+  }
+
+  let scopeLabel = 'Seluruh Produk';
+  if (params.scope === 'tanpa-kategori') {
+    scopeLabel = 'Tanpa Kategori';
+  } else if (params.scope === 'kategori-tertentu') {
+    scopeLabel =
+      params.selectedTags.length > 0
+        ? `Kategori: ${params.selectedTags.join(', ')}`
+        : 'Kategori Belum Dipilih';
+  }
+
+  const categoryBreakdown: DailyCategoryStat[] = Array.from(categoryMap.values())
+    .map((row) => ({
+      ...row,
+      unitLabel: buildCombinedUnitLabel({
+        totalUnit: row.totalUnit,
+        totalBungkus: row.totalBungkus,
+        totalBatang: row.totalBatang,
+        totalPlain: row.totalPlain,
+      }),
+    }))
+    .sort((a, b) => {
+      if (a.isUntagged !== b.isUntagged) return a.isUntagged ? 1 : -1;
+      return b.totalOmset - a.totalOmset || a.label.localeCompare(b.label, 'id-ID');
+    });
+
+  const productBreakdown: DailyProductStat[] = Array.from(productMap.values())
+    .map((row) => ({
+      ...row,
+      unitLabel: buildCombinedUnitLabel({
+        totalUnit: row.totalUnit,
+        totalBungkus: row.totalBungkus,
+        totalBatang: row.totalBatang,
+        totalPlain: row.totalPlain,
+      }),
+    }))
+    .sort((a, b) => b.totalOmset - a.totalOmset || b.totalUnit - a.totalUnit);
+
+  return {
+    dateStr: params.dateStr,
+    scopeLabel,
+    totalTransaksi: filteredTransaksi,
+    totalUnit: filteredUnit,
+    unitLabel: buildCombinedUnitLabel({
+      totalUnit: filteredUnit,
+      totalBungkus: filteredBks,
+      totalBatang: filteredBtg,
+      totalPlain: filteredPlain,
+    }),
+    totalOmset: filteredOmset,
+    totalModal: filteredModal,
+    totalKeuntungan: filteredKeuntungan,
+    categoryBreakdown,
+    productBreakdown,
+    allDayTransaksi,
+    allDayOmset,
+    allDayKeuntungan,
+    allDayUnit,
+    allDayUnitLabel: buildCombinedUnitLabel({
+      totalUnit: allDayUnit,
+      totalBungkus: allDayBks,
+      totalBatang: allDayBtg,
+      totalPlain: allDayPlain,
+    }),
+  };
+}
+
+export type RestockUrgencyStatus = 'habis' | 'kritis' | 'pantau' | 'aman';
+
+export interface RokokAnalysisItem {
+  barangId: string;
+  nama: string;
+  tags: string[];
+  hasEceran: boolean;
+  isiPerBungkus: number | null;
+  stokDisplay: string;
+  effectiveStokBks: number;
+  batasAlert: number;
+  terjualHariIniBksEq: number;
+  terjualHariIniLabel: string;
+  terjualPeriodeBksEq: number;
+  terjualPeriodeLabel: string;
+  avgHarianBks: number;
+  totalOmsetPeriode: number;
+  totalKeuntunganPeriode: number;
+  totalTransaksiPeriode: number;
+  estimasiHariHabis: number | null;
+  statusRestock: RestockUrgencyStatus;
+  rekomendasiBeliBks: number;
+  rekomendasiLabel: string;
+}
+
+export interface RokokAnalysisResult {
+  totalRokokProducts: number;
+  windowDays: number;
+  bestSellers: RokokAnalysisItem[];
+  restockRecommendations: RokokAnalysisItem[];
+  allRokokItems: RokokAnalysisItem[];
+}
+
+export function hitungAnalisisRokok(params: {
+  items: BarangItem[];
+  sales: PenjualanItem[];
+  dateStr: string;
+  windowDays: number;
+  lowStockThreshold: number;
+}): RokokAnalysisResult {
+  const safeWindowDays = Math.max(1, Math.round(params.windowDays));
+  const endDate = parseInputDateToLocalDate(params.dateStr);
+  const endTimestamp = new Date(
+    endDate.getFullYear(),
+    endDate.getMonth(),
+    endDate.getDate(),
+    23,
+    59,
+    59,
+    999
+  ).getTime();
+  const startDate = new Date(
+    endDate.getFullYear(),
+    endDate.getMonth(),
+    endDate.getDate() - (safeWindowDays - 1),
+    0,
+    0,
+    0,
+    0
+  );
+  const startTimestamp = startDate.getTime();
+
+  const rokokItems = params.items.filter((item) => isProductRokok(item));
+  const rokokById = new Map<string, BarangItem>(rokokItems.map((item) => [item.id, item]));
+  const rokokByName = new Map<string, BarangItem>(
+    rokokItems.map((item) => [item.nama.trim().toLowerCase(), item])
+  );
+
+  interface SalesAccumulator {
+    todayBksEq: number;
+    todayBks: number;
+    todayBtg: number;
+    todayPlain: number;
+    periodBksEq: number;
+    periodBks: number;
+    periodBtg: number;
+    periodPlain: number;
+    periodOmset: number;
+    periodKeuntungan: number;
+    periodTransaksi: number;
+  }
+
+  const accMap = new Map<string, SalesAccumulator>();
+  for (const item of rokokItems) {
+    accMap.set(item.id, {
+      todayBksEq: 0,
+      todayBks: 0,
+      todayBtg: 0,
+      todayPlain: 0,
+      periodBksEq: 0,
+      periodBks: 0,
+      periodBtg: 0,
+      periodPlain: 0,
+      periodOmset: 0,
+      periodKeuntungan: 0,
+      periodTransaksi: 0,
+    });
+  }
+
+  for (const sale of params.sales) {
+    const matched =
+      rokokById.get(sale.barangId) ?? rokokByName.get(sale.namaBarang.trim().toLowerCase());
+    if (!matched) continue;
+
+    const saleTime = new Date(sale.tanggal).getTime();
+    if (Number.isNaN(saleTime)) continue;
+
+    const acc = accMap.get(matched.id);
+    if (!acc) continue;
+
+    const { meta } = decodeSaleCatatan(sale.catatan);
+    const isi =
+      meta?.isiPerBungkus ?? matched.eceranConfig?.isiPerBungkus ?? null;
+
+    let bksEq = sale.jumlah;
+    let addBks = 0;
+    let addBtg = 0;
+    let addPlain = 0;
+
+    if (meta?.unit === 'batang' && isi && isi > 0) {
+      bksEq = sale.jumlah / isi;
+      addBtg = sale.jumlah;
+    } else if (meta?.unit === 'bungkus' || matched.eceranConfig) {
+      bksEq = sale.jumlah;
+      addBks = sale.jumlah;
+    } else {
+      bksEq = sale.jumlah;
+      addPlain = sale.jumlah;
+    }
+
+    if (isSameLocalDate(sale.tanggal, endDate)) {
+      acc.todayBksEq += bksEq;
+      acc.todayBks += addBks;
+      acc.todayBtg += addBtg;
+      acc.todayPlain += addPlain;
+    }
+
+    if (saleTime >= startTimestamp && saleTime <= endTimestamp) {
+      acc.periodBksEq += bksEq;
+      acc.periodBks += addBks;
+      acc.periodBtg += addBtg;
+      acc.periodPlain += addPlain;
+      acc.periodOmset += sale.totalPenjualan;
+      acc.periodKeuntungan += sale.totalKeuntungan;
+      acc.periodTransaksi += 1;
+    }
+  }
+
+  const allRokokItems: RokokAnalysisItem[] = rokokItems.map((item) => {
+    const acc = accMap.get(item.id)!;
+    const effectiveStokBks = getEffectiveStokBungkus(item);
+    const totalBatang = getTotalBatang(item);
+    const batasAlert = getEffectiveLowStockThreshold(item.batasAlert, params.lowStockThreshold);
+    const avgHarianBks = acc.periodBksEq / safeWindowDays;
+    const estimasiHariHabis = avgHarianBks > 0 ? effectiveStokBks / avgHarianBks : null;
+
+    let statusRestock: RestockUrgencyStatus = 'aman';
+    if (totalBatang <= 0) {
+      statusRestock = 'habis';
+    } else if (
+      (estimasiHariHabis !== null && estimasiHariHabis <= 2) ||
+      (effectiveStokBks <= batasAlert && avgHarianBks > 0)
+    ) {
+      statusRestock = 'kritis';
+    } else if (
+      (estimasiHariHabis !== null && estimasiHariHabis <= 5) ||
+      effectiveStokBks <= batasAlert
+    ) {
+      statusRestock = 'pantau';
+    }
+
+    const targetStockBks =
+      avgHarianBks > 0
+        ? Math.max(batasAlert + 2, Math.ceil(avgHarianBks * 7))
+        : batasAlert + 3;
+
+    const rekomendasiBeliBks =
+      statusRestock === 'aman'
+        ? 0
+        : Math.max(1, Math.ceil(targetStockBks - effectiveStokBks));
+
+    const formatRokokQtyText = (bks: number, btg: number, plain: number, totalEq: number) => {
+      if (totalEq <= 0) return '0 bks';
+      const parts: string[] = [];
+      if (bks > 0) parts.push(`${formatAngka(bks)} bks`);
+      if (btg > 0) parts.push(`${formatAngka(btg)} btg`);
+      if (plain > 0) parts.push(`${formatAngka(plain)} bks`);
+      return parts.join(' + ') || `${formatAngkaDesimal(totalEq)} bks`;
+    };
+
+    return {
+      barangId: item.id,
+      nama: item.nama,
+      tags: item.tags,
+      hasEceran: Boolean(item.eceranConfig),
+      isiPerBungkus: item.eceranConfig?.isiPerBungkus ?? null,
+      stokDisplay: item.eceranConfig
+        ? formatStokRokokDisplay(item)
+        : `${formatAngka(item.stok)} bks`,
+      effectiveStokBks,
+      batasAlert,
+      terjualHariIniBksEq: acc.todayBksEq,
+      terjualHariIniLabel: formatRokokQtyText(
+        acc.todayBks,
+        acc.todayBtg,
+        acc.todayPlain,
+        acc.todayBksEq
+      ),
+      terjualPeriodeBksEq: acc.periodBksEq,
+      terjualPeriodeLabel: formatRokokQtyText(
+        acc.periodBks,
+        acc.periodBtg,
+        acc.periodPlain,
+        acc.periodBksEq
+      ),
+      avgHarianBks,
+      totalOmsetPeriode: acc.periodOmset,
+      totalKeuntunganPeriode: acc.periodKeuntungan,
+      totalTransaksiPeriode: acc.periodTransaksi,
+      estimasiHariHabis,
+      statusRestock,
+      rekomendasiBeliBks,
+      rekomendasiLabel:
+        rekomendasiBeliBks > 0 ? formatBungkusDanSlop(rekomendasiBeliBks) : '-',
+    };
+  });
+
+  const bestSellers = [...allRokokItems]
+    .filter((r) => r.terjualPeriodeBksEq > 0)
+    .sort(
+      (a, b) =>
+        b.terjualPeriodeBksEq - a.terjualPeriodeBksEq ||
+        b.totalKeuntunganPeriode - a.totalKeuntunganPeriode ||
+        a.nama.localeCompare(b.nama, 'id-ID')
+    );
+
+  const urgencyWeight: Record<RestockUrgencyStatus, number> = {
+    habis: 0,
+    kritis: 1,
+    pantau: 2,
+    aman: 3,
+  };
+
+  const restockRecommendations = [...allRokokItems]
+    .filter((r) => r.statusRestock !== 'aman')
+    .sort((a, b) => {
+      const weightDiff = urgencyWeight[a.statusRestock] - urgencyWeight[b.statusRestock];
+      if (weightDiff !== 0) return weightDiff;
+      if (a.estimasiHariHabis !== null && b.estimasiHariHabis !== null) {
+        const dayDiff = a.estimasiHariHabis - b.estimasiHariHabis;
+        if (Math.abs(dayDiff) > 0.01) return dayDiff;
+      } else if (a.estimasiHariHabis !== null) {
+        return -1;
+      } else if (b.estimasiHariHabis !== null) {
+        return 1;
+      }
+      return b.avgHarianBks - a.avgHarianBks || a.effectiveStokBks - b.effectiveStokBks;
+    });
+
+  return {
+    totalRokokProducts: rokokItems.length,
+    windowDays: safeWindowDays,
+    bestSellers,
+    restockRecommendations,
+    allRokokItems,
+  };
+}
+
+export interface DailySummaryCopyOptions {
+  includeKeuntungan: boolean;
+  includeOmset: boolean;
+  includeUnitTerjual: boolean;
+  includeModal: boolean;
+  includeTransaksi: boolean;
+  includeRincianKategori: boolean;
+  includeRincianProduk: boolean;
+  includeBestSellerRokok: boolean;
+  includeRekomendasiRestock: boolean;
+}
+
+export function formatDailySummaryText(params: {
+  aggregate: DailySalesAggregate;
+  rokokAnalysis: RokokAnalysisResult;
+  options: DailySummaryCopyOptions;
+}): string {
+  const { aggregate, rokokAnalysis, options } = params;
+  const lines: string[] = [];
+
+  lines.push(`*RINGKASAN PENJUALAN HARIAN*`);
+  lines.push(`Tanggal: ${formatTanggalLengkap(aggregate.dateStr)}`);
+  lines.push(`Cakupan: ${aggregate.scopeLabel}`);
+  lines.push('');
+
+  const metricLines: string[] = [];
+  if (options.includeKeuntungan) {
+    metricLines.push(`Total Keuntungan: ${formatRupiah(aggregate.totalKeuntungan)}`);
+  }
+  if (options.includeOmset) {
+    metricLines.push(`Total Omset: ${formatRupiah(aggregate.totalOmset)}`);
+  }
+  if (options.includeModal) {
+    metricLines.push(`Total Modal Terjual: ${formatRupiah(aggregate.totalModal)}`);
+  }
+  if (options.includeUnitTerjual) {
+    metricLines.push(`Total Unit Terjual: ${aggregate.unitLabel}`);
+  }
+  if (options.includeTransaksi) {
+    metricLines.push(`Jumlah Transaksi: ${formatAngka(aggregate.totalTransaksi)}`);
+  }
+
+  if (metricLines.length > 0) {
+    lines.push(...metricLines);
+  }
+
+  if (options.includeRincianKategori && aggregate.categoryBreakdown.length > 0) {
+    lines.push('');
+    lines.push('*Rincian Per Kategori:*');
+    for (const cat of aggregate.categoryBreakdown) {
+      lines.push(
+        `- ${cat.label}: ${cat.unitLabel} | Omset ${formatRupiah(cat.totalOmset)} | Untung ${formatRupiah(cat.totalKeuntungan)}`
+      );
+    }
+  }
+
+  if (options.includeRincianProduk && aggregate.productBreakdown.length > 0) {
+    lines.push('');
+    lines.push('*Rincian Barang Terjual:*');
+    for (const prod of aggregate.productBreakdown) {
+      lines.push(
+        `- ${prod.namaBarang}: ${prod.unitLabel} | Omset ${formatRupiah(prod.totalOmset)}`
+      );
+    }
+  }
+
+  if (options.includeBestSellerRokok && rokokAnalysis.bestSellers.length > 0) {
+    lines.push('');
+    lines.push(`*Rokok Best Seller (${rokokAnalysis.windowDays} hari terakhir):*`);
+    rokokAnalysis.bestSellers.slice(0, 5).forEach((rokok, idx) => {
+      lines.push(
+        `${idx + 1}. ${rokok.nama} — ${rokok.terjualPeriodeLabel} (${formatAngkaDesimal(rokok.avgHarianBks)} bks/hari · sisa ${rokok.stokDisplay})`
+      );
+    });
+  }
+
+  if (options.includeRekomendasiRestock && rokokAnalysis.restockRecommendations.length > 0) {
+    lines.push('');
+    lines.push('*Rekomendasi Restock Rokok:*');
+    rokokAnalysis.restockRecommendations.slice(0, 10).forEach((rokok) => {
+      const statusText =
+        rokok.statusRestock === 'habis'
+          ? 'HABIS'
+          : rokok.estimasiHariHabis !== null
+            ? `sisa ~${formatAngkaDesimal(rokok.estimasiHariHabis)} hari`
+            : 'stok menipis';
+      lines.push(
+        `- ${rokok.nama}: Sisa ${rokok.stokDisplay} (${statusText}) -> Saran beli ${rokok.rekomendasiLabel}`
+      );
+    });
+  }
+
+  return lines.join('\n').trim();
+}
+
+export function formatRestockRokokCopyText(rokokAnalysis: RokokAnalysisResult): string {
+  const lines: string[] = [];
+  lines.push(`*REKOMENDASI RESTOCK ROKOK*`);
+  lines.push(`Acuan kecepatan jual: ${rokokAnalysis.windowDays} hari terakhir`);
+  lines.push('');
+
+  if (rokokAnalysis.restockRecommendations.length === 0) {
+    lines.push('Semua stok rokok saat ini dalam kondisi aman.');
+    return lines.join('\n');
+  }
+
+  rokokAnalysis.restockRecommendations.forEach((rokok, idx) => {
+    const statusLabel =
+      rokok.statusRestock === 'habis'
+        ? 'HABIS'
+        : rokok.statusRestock === 'kritis'
+          ? 'KRITIS'
+          : 'PERLU RESTOCK';
+    const estimasiText =
+      rokok.statusRestock === 'habis'
+        ? 'Stok kosong'
+        : rokok.estimasiHariHabis !== null
+          ? `~${formatAngkaDesimal(rokok.estimasiHariHabis)} hari lagi`
+          : 'Di bawah batas alert';
+
+    lines.push(
+      `${idx + 1}. ${rokok.nama} [${statusLabel}]`
+    );
+    lines.push(
+      `   Sisa: ${rokok.stokDisplay} | Laku: ${formatAngkaDesimal(rokok.avgHarianBks)} bks/hari (${estimasiText})`
+    );
+    lines.push(`   Saran Belanja: ${rokok.rekomendasiLabel}`);
+  });
+
+  return lines.join('\n').trim();
+}
+

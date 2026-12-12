@@ -1399,7 +1399,9 @@ export default function App() {
             />
           ) : (
             <LaporanView
+              items={items}
               sales={sales}
+              lowStockThreshold={lowStockThreshold}
               penggajian={penggajian}
               biayaOperasional={biayaOperasional}
               onNavigateToKasir={() => setActivePage('kasir')}

@@ -1,6 +1,8 @@
 import { ArrowRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  BarangItem,
+  DEFAULT_LOW_STOCK_THRESHOLD,
   PenjualanItem,
   RingkasanBulanan,
   decodeSaleCatatan,
@@ -15,20 +17,26 @@ import {
 } from '../types/inventory';
 import { BiayaOperasionalItem } from '../types/operasional';
 import { PenggajianItem, formatTanggalSingkat } from '../types/payroll';
+import { LaporanHarianPanel } from './LaporanHarianPanel';
 
 interface LaporanViewProps {
+  items?: BarangItem[];
   sales: PenjualanItem[];
+  lowStockThreshold?: number;
   penggajian?: PenggajianItem[];
   biayaOperasional?: BiayaOperasionalItem[];
   onNavigateToKasir: () => void;
 }
 
 export function LaporanView({
+  items = [],
   sales,
+  lowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD,
   penggajian = [],
   biayaOperasional = [],
   onNavigateToKasir,
 }: LaporanViewProps) {
+  const [activeTab, setActiveTab] = useState<'harian' | 'bulanan'>('harian');
   const [periodFilter, setPeriodFilter] = useState<'semua' | 'bulan-lewat'>('semua');
   const [selectedYear, setSelectedYear] = useState<string>('semua');
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
@@ -234,7 +242,57 @@ export function LaporanView({
   }, [sales, activeMonth]);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div
+          role="tablist"
+          aria-label="Mode tampilan laporan"
+          className="inline-flex items-center gap-1 self-start rounded-lg bg-slate-100 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'harian'}
+            onClick={() => setActiveTab('harian')}
+            className={`min-h-[38px] whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'harian'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Laporan Harian
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'bulanan'}
+            onClick={() => setActiveTab('bulanan')}
+            className={`min-h-[38px] whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'bulanan'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Laporan Bulanan
+          </button>
+        </div>
+
+        <p className="text-xs text-slate-500">
+          {activeTab === 'harian'
+            ? 'Ringkasan harian siap salin & analisis best seller serta restock rokok'
+            : 'Rekap pemasukan, modal terjual, dan laba bersih per periode bulan'}
+        </p>
+      </div>
+
+      {activeTab === 'harian' ? (
+        <LaporanHarianPanel
+          items={items}
+          sales={sales}
+          lowStockThreshold={lowStockThreshold}
+          onNavigateToKasir={onNavigateToKasir}
+        />
+      ) : (
+        <div className="space-y-8">
       <section aria-labelledby="ringkasan-laporan-heading">
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -852,6 +910,8 @@ export function LaporanView({
             </div>
           )}
         </section>
+      )}
+        </div>
       )}
     </div>
   );
