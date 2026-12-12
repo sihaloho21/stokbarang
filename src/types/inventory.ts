@@ -905,7 +905,17 @@ export function hitungRingkasanStok(items: BarangItem[]): RingkasanStok {
 }
 
 export function isSameLocalDate(isoDate: string, referenceDate = new Date()): boolean {
-  const target = new Date(isoDate);
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  const target = dateOnlyMatch
+    ? new Date(
+        Number(dateOnlyMatch[1]),
+        Number(dateOnlyMatch[2]) - 1,
+        Number(dateOnlyMatch[3]),
+        12,
+        0,
+        0
+      )
+    : new Date(isoDate);
   if (Number.isNaN(target.getTime())) return false;
   return (
     target.getFullYear() === referenceDate.getFullYear() &&
@@ -1664,9 +1674,22 @@ export function hitungAnalisisRokok(params: {
 
     const formatRokokQtyText = (bks: number, btg: number, plain: number, totalEq: number) => {
       if (totalEq <= 0) return '0 bks';
+      const isi = item.eceranConfig?.isiPerBungkus ?? null;
       const parts: string[] = [];
       if (bks > 0) parts.push(`${formatAngka(bks)} bks`);
-      if (btg > 0) parts.push(`${formatAngka(btg)} btg`);
+      if (btg > 0) {
+        if (isi && btg >= isi) {
+          const eqBks = Math.floor(btg / isi);
+          const remBtg = btg % isi;
+          parts.push(
+            remBtg === 0
+              ? `${formatAngka(btg)} btg (${formatAngka(eqBks)} bks)`
+              : `${formatAngka(btg)} btg (${formatAngka(eqBks)} bks + ${formatAngka(remBtg)} btg)`
+          );
+        } else {
+          parts.push(`${formatAngka(btg)} btg`);
+        }
+      }
       if (plain > 0) parts.push(`${formatAngka(plain)} bks`);
       return parts.join(' + ') || `${formatAngkaDesimal(totalEq)} bks`;
     };

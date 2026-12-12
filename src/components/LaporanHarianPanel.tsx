@@ -6,7 +6,7 @@ import {
   Copy,
   RotateCcw,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarangItem,
   DEFAULT_LOW_STOCK_THRESHOLD,
@@ -128,7 +128,6 @@ export function LaporanHarianPanel({
 }: LaporanHarianPanelProps) {
   const initialPrefs = useMemo(() => loadStoredPrefs(), []);
 
-  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayInputDateString());
   const [scope, setScope] = useState<DailyCategoryScope>(() =>
     initialPrefs.scope === 'tanpa-kategori' || initialPrefs.scope === 'kategori-tertentu'
       ? initialPrefs.scope
@@ -174,9 +173,57 @@ export function LaporanHarianPanel({
     return () => window.clearTimeout(timer);
   }, [copiedTarget]);
 
+  const [todayStr, setTodayStr] = useState<string>(() => getTodayInputDateString());
+  const lastAutoTodayRef = useRef<string>(todayStr);
+  const [selectedDate, setSelectedDate] = useState<string>(() => todayStr);
+
+  useEffect(() => {
+    function syncTodayIfRolledOver() {
+      const currentToday = getTodayInputDateString();
+      if (currentToday !== lastAutoTodayRef.current) {
+        const previousToday = lastAutoTodayRef.current;
+        lastAutoTodayRef.current = currentToday;
+        setTodayStr(currentToday);
+        setSelectedDate((prev) => (prev === previousToday ? currentToday : prev));
+      }
+    }
+
+    window.addEventListener('focus', syncTodayIfRolledOver);
+    document.addEventListener('visibilitychange', syncTodayIfRolledOver);
+    return () => {
+      window.removeEventListener('focus', syncTodayIfRolledOver);
+      document.removeEventListener('visibilitychange', syncTodayIfRolledOver);
+    };
+  }, []);
+
   const availableTags = useMemo(() => collectAvailableTags(items), [items]);
-  const todayStr = getTodayInputDateString();
   const isTodaySelected = selectedDate === todayStr;
+  const isAtOrAfterToday = selectedDate >= todayStr;
+
+  useEffect(() => {
+    if (items.length === 0) return;
+    const canonicalByKey = new Map(
+      availableTags.map((tag) => [tag.toLowerCase(), tag])
+    );
+    setSelectedTags((prev) => {
+      const next: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of prev) {
+        const key = raw.trim().toLowerCase();
+        const canonical = canonicalByKey.get(key);
+        if (!canonical || seen.has(key)) continue;
+        seen.add(key);
+        next.push(canonical);
+      }
+      if (
+        next.length === prev.length &&
+        next.every((tag, idx) => tag === prev[idx])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [items.length, availableTags]);
 
   const dailyAggregate = useMemo(
     () =>
@@ -362,20 +409,26 @@ export function LaporanHarianPanel({
                 value={selectedDate}
                 max={todayStr}
                 onChange={(e) => {
-                  if (!e.target.value) return;
+                  const nextVal = e.target.value;
+                  if (!nextVal) return;
                   setCustomDraftText(null);
-                  setSelectedDate(e.target.value);
+                  setCopyErrorMessage(null);
+                  setSelectedDate(nextVal > todayStr ? todayStr : nextVal);
                 }}
                 className="min-h-[38px] border-x border-slate-200 bg-white px-3 py-1.5 font-mono text-xs font-medium text-slate-800 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => {
-                  if (isTodaySelected) return;
+                  if (isAtOrAfterToday) return;
                   setCustomDraftText(null);
-                  setSelectedDate((prev) => shiftInputDate(prev, 1));
+                  setCopyErrorMessage(null);
+                  setSelectedDate((prev) => {
+                    const next = shiftInputDate(prev, 1);
+                    return next > todayStr ? todayStr : next;
+                  });
                 }}
-                disabled={isTodaySelected}
+                disabled={isAtOrAfterToday}
                 aria-label="Hari berikutnya"
                 className="inline-flex min-h-[38px] items-center justify-center px-2.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -618,6 +671,12 @@ export function LaporanHarianPanel({
                           );
                         })}
                       </div>
+
+                      {selectedTags.length === 0 && (
+                        <p className="mt-2.5 text-xs font-medium text-amber-700">
+                          Pilih minimal satu kategori/tag untuk menghitung omset dan unit terjual.
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>

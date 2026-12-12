@@ -176,7 +176,7 @@ export function subscribePenjualan(
   const q = query(
     collection(db, PENJUALAN_COLLECTION),
     where('ownerId', '==', uid),
-    limit(500)
+    limit(5000)
   );
 
   return onSnapshot(

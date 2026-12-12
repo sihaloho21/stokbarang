@@ -250,9 +250,11 @@ export function LaporanView({
           className="inline-flex items-center gap-1 self-start rounded-lg bg-slate-100 p-1"
         >
           <button
+            id="tab-laporan-harian"
             type="button"
             role="tab"
             aria-selected={activeTab === 'harian'}
+            aria-controls="panel-laporan-harian"
             onClick={() => setActiveTab('harian')}
             className={`min-h-[38px] whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
               activeTab === 'harian'
@@ -263,9 +265,11 @@ export function LaporanView({
             Laporan Harian
           </button>
           <button
+            id="tab-laporan-bulanan"
             type="button"
             role="tab"
             aria-selected={activeTab === 'bulanan'}
+            aria-controls="panel-laporan-bulanan"
             onClick={() => setActiveTab('bulanan')}
             className={`min-h-[38px] whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
               activeTab === 'bulanan'
@@ -285,14 +289,25 @@ export function LaporanView({
       </div>
 
       {activeTab === 'harian' ? (
-        <LaporanHarianPanel
-          items={items}
-          sales={sales}
-          lowStockThreshold={lowStockThreshold}
-          onNavigateToKasir={onNavigateToKasir}
-        />
+        <div
+          id="panel-laporan-harian"
+          role="tabpanel"
+          aria-labelledby="tab-laporan-harian"
+        >
+          <LaporanHarianPanel
+            items={items}
+            sales={sales}
+            lowStockThreshold={lowStockThreshold}
+            onNavigateToKasir={onNavigateToKasir}
+          />
+        </div>
       ) : (
-        <div className="space-y-8">
+        <div
+          id="panel-laporan-bulanan"
+          role="tabpanel"
+          aria-labelledby="tab-laporan-bulanan"
+          className="space-y-8"
+        >
       <section aria-labelledby="ringkasan-laporan-heading">
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
