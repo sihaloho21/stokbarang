@@ -518,7 +518,7 @@ export function BarangFormModal({
         BARANG_KETERANGAN_MAX_LENGTH,
         parsedBatasAlert,
         parsedEceranConfig
-      ).tooLong
+      ).worstCaseTooLong
     ) {
       nextErrors.tags = `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`;
     }

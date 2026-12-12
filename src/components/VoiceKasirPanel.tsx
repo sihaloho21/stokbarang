@@ -426,7 +426,7 @@ export function VoiceKasirPanel({
                 : 'bungkus';
           return { ...row, barangId, satuan: nextSatuan };
         }
-        return { ...row, barangId };
+        return { ...row, barangId, satuan: 'bungkus' };
       })
     );
   }

@@ -337,6 +337,10 @@ export function BarangTableView({
     );
   }
 
+  function handleAddToBelanja(barangId: string) {
+    setSelectedIds((prev) => (prev.includes(barangId) ? prev : [...prev, barangId]));
+  }
+
   function handleRemoveFromBelanja(barangId: string) {
     setSelectedIds((prev) => prev.filter((id) => id !== barangId));
   }
@@ -928,7 +932,9 @@ export function BarangTableView({
         {items.length > 0 && (
           <div
             className={`flex flex-col gap-2.5 border-b border-slate-200 px-5 py-3 sm:flex-row sm:items-center sm:justify-between ${
-              selectedItems.length > 0 ? 'bg-emerald-50/50' : 'bg-slate-50/50'
+              selectedItems.length > 0
+                ? 'sticky top-0 z-20 border-emerald-200 bg-emerald-50/95 shadow-sm backdrop-blur-xs'
+                : 'bg-slate-50/50'
             }`}
           >
             <div className="space-y-1">
@@ -966,45 +972,56 @@ export function BarangTableView({
               )}
             </div>
 
-            {selectedItems.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds([])}
-                  className="inline-flex min-h-[36px] items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
-                >
-                  Bersihkan Pilihan
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopySelectedNamaStok}
-                  className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
-                    copyStatus === 'copied'
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-300 bg-white text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-800'
-                  }`}
-                >
-                  {copyStatus === 'copied' ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                  )}
-                  <span>
-                    {copyStatus === 'copied'
-                      ? 'Tersalin!'
-                      : `Salin Nama & Sisa Stok (${formatAngka(selectedItems.length)})`}
-                  </span>
-                </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedItems.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="inline-flex min-h-[36px] items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                  >
+                    Bersihkan Pilihan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopySelectedNamaStok}
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
+                      copyStatus === 'copied'
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-300 bg-white text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-800'
+                    }`}
+                  >
+                    {copyStatus === 'copied' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    )}
+                    <span>
+                      {copyStatus === 'copied'
+                        ? 'Tersalin!'
+                        : `Salin Nama & Sisa Stok (${formatAngka(selectedItems.length)})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsBelanjaModalOpen(true)}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                  >
+                    <ShoppingCart className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Buat Daftar Belanja ({formatAngka(selectedItems.length)})</span>
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
                   onClick={() => setIsBelanjaModalOpen(true)}
-                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
                 >
                   <ShoppingCart className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Buat Daftar Belanja ({formatAngka(selectedItems.length)})</span>
+                  <span>Buat Daftar Belanja</span>
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 
@@ -1014,7 +1031,7 @@ export function BarangTableView({
             <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
               Mulai catat barang toko Anda dengan menekan tombol Tambah Barang di bawah ini.
             </p>
-            <div className="mt-5">
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={onOpenAddModal}
@@ -1022,6 +1039,14 @@ export function BarangTableView({
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>Tambah Barang</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsBelanjaModalOpen(true)}
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              >
+                <ShoppingCart className="h-4 w-4" aria-hidden="true" />
+                <span>Daftar Belanja Grosir</span>
               </button>
             </div>
           </div>
@@ -1061,10 +1086,10 @@ export function BarangTableView({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1020px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[820px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600">
-                  <th scope="col" className="w-12 px-4 py-3 text-center">
+                  <th scope="col" className="w-11 px-3 py-3 text-center">
                     <input
                       ref={selectAllRef}
                       type="checkbox"
@@ -1074,35 +1099,35 @@ export function BarangTableView({
                       className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-emerald-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
                     />
                   </th>
-                  <th scope="col" className="w-12 px-3 py-3">
+                  <th scope="col" className="w-10 px-2 py-3">
                     No.
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-3">
                     Nama Barang
                   </th>
                   <th
                     scope="col"
                     title="WAC / HPP Modal (Protected)"
-                    className="px-4 py-3 text-right"
+                    className="px-3 py-3 text-right whitespace-nowrap"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       <Lock className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                       <span>HPP Modal (WAC)</span>
                     </span>
                   </th>
-                  <th scope="col" className="px-4 py-3 text-right">
+                  <th scope="col" className="px-3 py-3 text-right whitespace-nowrap">
                     Harga Jual
                   </th>
-                  <th scope="col" className="px-4 py-3 text-right">
+                  <th scope="col" className="px-3 py-3 text-right">
                     Stok
                   </th>
-                  <th scope="col" className="px-4 py-3 text-right">
-                    Selisih Harga
+                  <th scope="col" className="px-3 py-3 text-right whitespace-nowrap">
+                    Selisih
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-3">
                     Keterangan
                   </th>
-                  <th scope="col" className="px-5 py-3 text-right">
+                  <th scope="col" className="px-4 py-3 text-right">
                     Aksi
                   </th>
                 </tr>
@@ -1133,7 +1158,7 @@ export function BarangTableView({
                               : 'hover:bg-slate-50/80'
                       }`}
                     >
-                      <td className="px-4 py-3 text-center">
+                      <td className="px-3 py-3 text-center">
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -1142,10 +1167,10 @@ export function BarangTableView({
                           className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-emerald-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
                         />
                       </td>
-                      <td className="px-3 py-3 font-mono text-xs text-slate-500 tabular-nums">
+                      <td className="px-2 py-3 font-mono text-xs text-slate-500 tabular-nums">
                         {index + 1}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-3">
                         <div className="font-medium text-slate-900">{item.nama}</div>
                         {item.eceranConfig && (
                           <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
@@ -1182,15 +1207,15 @@ export function BarangTableView({
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="px-3 py-3 text-right font-mono whitespace-nowrap text-slate-700 tabular-nums">
                         {formatRupiah(item.hargaModal)}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="px-3 py-3 text-right font-mono whitespace-nowrap text-slate-700 tabular-nums">
                         {formatRupiah(item.hargaJual)}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-3 py-3 text-right">
                         <div
-                          className={`font-mono font-semibold tabular-nums ${
+                          className={`font-mono whitespace-nowrap font-semibold tabular-nums ${
                             stockStatus === 'habis'
                               ? 'text-red-700'
                               : stockStatus === 'menipis'
@@ -1201,7 +1226,7 @@ export function BarangTableView({
                           {formatStokRokokDisplay(item)}
                         </div>
                         {item.eceranConfig && (
-                          <div className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                          <div className="mt-0.5 font-mono text-[11px] whitespace-nowrap text-slate-500 tabular-nums">
                             {formatAngka(getTotalBatang(item))} btg ·{' '}
                             {formatAngka(item.eceranConfig.isiPerBungkus)}/bks
                           </div>
@@ -1240,12 +1265,12 @@ export function BarangTableView({
                                     }}
                                     placeholder={String(lowStockThreshold)}
                                     aria-label={`Batas alert stok ${item.nama}`}
-                                    className="h-7 w-16 rounded border border-slate-300 bg-white px-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                                    className="h-8 w-16 rounded border border-slate-300 bg-white px-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
                                   />
                                   <button
                                     type="submit"
                                     disabled={isSavingThisAlert}
-                                    className="inline-flex h-7 items-center rounded bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:bg-emerald-400"
+                                    className="inline-flex h-8 items-center rounded bg-emerald-600 px-2.5 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:bg-emerald-400"
                                   >
                                     {isSavingThisAlert ? '...' : 'Simpan'}
                                   </button>
@@ -1255,7 +1280,7 @@ export function BarangTableView({
                                       disabled={isSavingThisAlert}
                                       onClick={() => handleResetItemAlert(item.id)}
                                       title="Kembalikan ke batas default toko"
-                                      className="inline-flex h-7 items-center rounded border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                                      className="inline-flex h-8 items-center rounded border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
                                     >
                                       Default
                                     </button>
@@ -1268,9 +1293,9 @@ export function BarangTableView({
                                       setItemAlertError(null);
                                     }}
                                     aria-label={`Batal atur batas alert ${item.nama}`}
-                                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
                                   >
-                                    <X className="h-3 w-3" aria-hidden="true" />
+                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
                                   </button>
                                 </div>
                                 {itemAlertError && (
@@ -1294,14 +1319,14 @@ export function BarangTableView({
                                     ? `Batas alert khusus produk ini (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk ubah.`
                                     : `Mengikuti batas default (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk set manual.`
                                 }
-                                className={`inline-flex items-center justify-end gap-1 rounded px-1 py-0.5 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+                                className={`inline-flex min-h-[30px] items-center justify-end gap-1 rounded px-1.5 py-1 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
                                   hasCustomAlert
                                     ? 'font-medium text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800'
                                     : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'
                                 }`}
                               >
                                 <Bell className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                <span className="font-mono tabular-nums">
+                                <span className="font-mono whitespace-nowrap tabular-nums">
                                   {hasCustomAlert
                                     ? `Batas: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`
                                     : `Default: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`}
@@ -1312,7 +1337,7 @@ export function BarangTableView({
                         )}
                       </td>
                       <td
-                        className={`px-4 py-3 text-right font-mono font-medium tabular-nums ${
+                        className={`px-3 py-3 text-right font-mono whitespace-nowrap font-medium tabular-nums ${
                           selisih > 0
                             ? 'text-emerald-700'
                             : selisih < 0
@@ -1323,13 +1348,13 @@ export function BarangTableView({
                         {formatRupiah(selisih)}
                       </td>
                       <td
-                        className="max-w-[220px] truncate px-4 py-3 text-slate-600"
+                        className="max-w-[150px] truncate px-3 py-3 text-slate-600"
                         title={item.keterangan || undefined}
                       >
                         {item.keterangan ? item.keterangan : '—'}
                       </td>
-                      <td className="px-5 py-2.5 text-right">
-                        <div className="inline-flex items-center justify-end gap-2">
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
                           <button
                             type="button"
                             onClick={() => onOpenKoreksiHpp(item)}
@@ -1370,8 +1395,10 @@ export function BarangTableView({
         <BelanjaGrosirModal
           isOpen={isBelanjaModalOpen}
           selectedItems={selectedItems}
+          allItems={items}
           isSavingDraft={isSubmitting}
           onClose={() => setIsBelanjaModalOpen(false)}
+          onAddExistingItem={handleAddToBelanja}
           onRemoveItem={handleRemoveFromBelanja}
           onSaveDraft={handleSaveDraftFromModal}
         />

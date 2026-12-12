@@ -397,7 +397,7 @@ function parseIndonesianQuantity(rawQtyText: string): number | null {
     }
   }
 
-  if (/^se(?:bungkus|bks|botol|btl|pcs|sachet|dus|pak|pack|kotak|buah|biji|unit)$/.test(cleaned)) {
+  if (/^se(?:batang|btg|bungkus|bks|botol|btl|pcs|sachet|dus|pak|pack|kotak|buah|biji|unit)$/.test(cleaned)) {
     return 1;
   }
 
@@ -405,7 +405,7 @@ function parseIndonesianQuantity(rawQtyText: string): number | null {
 }
 
 const KNOWN_UNITS_REGEX =
-  /\b(bungkus|bunkus|bks|pcs|piece|pieces|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|pres|buah|biji|kg|gram|ons|liter|buah|unit)\b/i;
+  /\b(batang|btg|bungkus|bunkus|bks|pcs|piece|pieces|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|pres|buah|biji|kg|gram|ons|liter|unit)\b/i;
 
 const SALE_SEPARATOR_REGEX =
   /\b(?:terjual(?:nya)?|tarjool|terjwal|kejual|laku|keluar|terbeli|jual)\b/i;
@@ -413,6 +413,7 @@ const SALE_SEPARATOR_REGEX =
 function normalizeUnitWord(rawUnit: string | undefined): string {
   if (!rawUnit) return 'bungkus';
   const lower = rawUnit.trim().toLowerCase();
+  if (lower === 'btg' || lower === 'batang') return 'batang';
   if (lower === 'bunkus' || lower === 'bks') return 'bungkus';
   if (lower === 'btl') return 'botol';
   if (lower === 'saset') return 'sachet';
@@ -436,7 +437,7 @@ function parseTranscriptFallback(
   // Pecah beberapa item jika admin menyebutkan lebih dari satu barang
   // Wajib diawali angka/kata jumlah atau awalan "se-" agar kata satuan dalam nama produk (mis. "Teh Botol") tidak ikut terpotong
   const unitBoundaryRegex =
-    /((?:\b(?:\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|belas|puluh|lusin|selusin|kodi|sekodi|one|two|three|four|five|six|seven|eight|nine|ten)\s+|\bse)(?:bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit)\b)[.,;]?\s*(?:\b(?:dan|sama|lalu|terus|kemudian)\b\s+)?/gi;
+    /((?:\b(?:\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|belas|puluh|lusin|selusin|kodi|sekodi|one|two|three|four|five|six|seven|eight|nine|ten)\s+|\bse)(?:batang|btg|bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit)\b)[.,;]?\s*(?:\b(?:dan|sama|lalu|terus|kemudian)\b\s+)?/gi;
 
   const chunks: string[] = [];
   let lastIndex = 0;
@@ -482,7 +483,7 @@ function parseTranscriptFallback(
     } else {
       // Coba format tanpa kata "terjual": "<nama barang> <angka/kata_angka> <satuan?>"
       const trailingQtyMatch = cleanSeg.match(
-        /^(.*?)\s+(\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit))?$/i
+        /^(.*?)\s+(\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(batang|btg|bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit))?$/i
       );
       if (trailingQtyMatch) {
         spokenName = trailingQtyMatch[1].trim();
@@ -573,7 +574,7 @@ async function startServer() {
                     },
                   },
                   {
-                    text: 'Transkripsikan rekaman suara kasir toko dalam Bahasa Indonesia ini secara akurat ke dalam teks Bahasa Indonesia. Pertahankan nama produk, merek, angka varian, kata terjual, jumlah, dan satuan seperti bungkus, pcs, botol, atau dus.',
+                    text: 'Transkripsikan rekaman suara kasir toko dalam Bahasa Indonesia ini secara akurat ke dalam teks Bahasa Indonesia. Pertahankan nama produk, merek, angka varian, kata terjual, jumlah, dan satuan seperti batang, bungkus, pcs, botol, atau dus.',
                   },
                 ],
               },
@@ -627,7 +628,7 @@ async function startServer() {
         '4. Isi "namaTerdeteksi" dengan nama barang yang diucapkan admin.',
         '5. Isi "status" selalu dengan "terjual".',
         '6. Isi "jumlah" sebagai bilangan bulat positif (ubah kata angka seperti "tiga" -> 3, "dua" -> 2, "satu" -> 1).',
-        '7. Isi "satuan" dengan satuan yang diucapkan (misal: "bungkus", "pcs", "botol", "sachet", "dus"), atau "bungkus" jika tidak disebut.',
+        '7. Isi "satuan" dengan satuan yang diucapkan (misal: "batang", "bungkus", "pcs", "botol", "sachet", "dus"), atau "bungkus" jika tidak disebut.',
       ].join('\n');
 
       const responseSchema = {

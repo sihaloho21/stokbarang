@@ -412,11 +412,13 @@ export function KasirView({
   function handleInputQuantity(barangId: string, value: string) {
     setSelectedCartMap((prev) => {
       const existing = prev[barangId];
+      const item = itemMap.get(barangId);
+      const fallbackSatuan: SaleSatuanType = item?.eceranConfig ? 'batang' : 'bungkus';
       return {
         ...prev,
         [barangId]: {
           qtyRaw: value,
-          satuan: existing?.satuan ?? 'bungkus',
+          satuan: existing?.satuan ?? fallbackSatuan,
         },
       };
     });
@@ -688,7 +690,7 @@ export function KasirView({
               type="button"
               onClick={() => setSelectedTag('')}
               aria-pressed={!selectedTag}
-              className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+              className={`inline-flex min-h-[34px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                 !selectedTag
                   ? 'border-emerald-600 bg-emerald-600 text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -711,7 +713,7 @@ export function KasirView({
                   type="button"
                   onClick={() => setSelectedTag(isActive ? '' : tag.key)}
                   aria-pressed={isActive}
-                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     isActive
                       ? 'border-emerald-600 bg-emerald-600 text-white'
                       : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800'
@@ -953,16 +955,9 @@ export function KasirView({
                           </div>
 
                           {item.tags.length > 0 && (
-                            <div className="mt-1.5 flex flex-wrap gap-1">
-                              {item.tags.map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"
-                                >
-                                  {tag}
-                                </span>
-                              ))}
-                            </div>
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              {item.tags.join(' · ')}
+                            </p>
                           )}
 
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
@@ -1051,7 +1046,7 @@ export function KasirView({
                                     disabled={isSubmitting}
                                     onClick={() => handleChangeSatuan(item, 'batang')}
                                     aria-pressed={activeSatuan === 'batang'}
-                                    className={`min-h-[28px] rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                    className={`min-h-[34px] rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
                                       activeSatuan === 'batang'
                                         ? 'bg-white text-emerald-800 shadow-sm'
                                         : 'text-slate-600 hover:text-slate-900'
@@ -1069,7 +1064,7 @@ export function KasirView({
                                         ? 'Stok bungkus utuh habis (hanya tersisa batang terbuka)'
                                         : 'Jual per bungkus'
                                     }
-                                    className={`min-h-[28px] rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                                    className={`min-h-[34px] rounded-md px-2 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                                       activeSatuan === 'bungkus'
                                         ? 'bg-white text-emerald-800 shadow-sm'
                                         : 'text-slate-600 hover:text-slate-900'
@@ -1149,7 +1144,10 @@ export function KasirView({
             </div>
 
             {/* Ringkasan Pilihan & Simpan Pencatatan */}
-            <div className="flex flex-col justify-between border-t border-slate-200 bg-slate-50/60 p-5 lg:col-span-4 lg:border-t-0 lg:border-l">
+            <div
+              id="kasir-checkout-panel"
+              className="flex flex-col justify-between border-t border-slate-200 bg-slate-50/60 p-5 lg:col-span-4 lg:border-t-0 lg:border-l"
+            >
               <div className="space-y-4">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
@@ -1434,6 +1432,30 @@ export function KasirView({
           </div>
         )}
       </section>
+
+      {selectedEntries.length > 0 && (
+        <div className="fixed inset-x-3 bottom-3 z-30 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white/95 px-4 py-2.5 shadow-lg backdrop-blur-xs lg:hidden">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-slate-600">
+              {formatAngka(totalsPreview.totalJenis)} barang · {totalsPreview.unitSummaryLabel}
+            </p>
+            <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+              {formatRupiah(totalsPreview.totalJual)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              document
+                .getElementById('kasir-checkout-panel')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+          >
+            Ke Pembayaran
+          </button>
+        </div>
+      )}
     </div>
   );
 }

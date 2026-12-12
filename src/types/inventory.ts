@@ -279,40 +279,55 @@ export function encodeKeteranganWithTags(
   maxLength = 500,
   batasAlert: number | null = null,
   eceranConfig: EceranRokokConfig | null = null
-): { value: string; tooLong: boolean } {
+): { value: string; tooLong: boolean; worstCaseTooLong: boolean } {
   const { keterangan: stripped } = decodeKeteranganAndTags(rawKeterangan);
   const cleanKeterangan = stripped.trim();
   const cleanTags = normalizeBarangTags(rawTags);
   const cleanAlert = normalizeProductBatasAlert(batasAlert);
   const cleanEcer = normalizeEceranConfig(eceranConfig);
 
-  const suffixes: string[] = [];
-  if (cleanEcer) {
-    const compactJson = encodeEceranCompactJson(cleanEcer);
-    if (compactJson) {
-      suffixes.push(`#ecer:${compactJson}`);
+  const buildCombined = (ecer: EceranRokokConfig | null): string => {
+    const suffixes: string[] = [];
+    if (ecer) {
+      const compactJson = encodeEceranCompactJson(ecer);
+      if (compactJson) {
+        suffixes.push(`#ecer:${compactJson}`);
+      }
     }
-  }
-  if (cleanAlert !== null) {
-    suffixes.push(`#alert:${cleanAlert}`);
-  }
-  if (cleanTags.length > 0) {
-    suffixes.push(`#tags:${JSON.stringify(cleanTags)}`);
-  }
+    if (cleanAlert !== null) {
+      suffixes.push(`#alert:${cleanAlert}`);
+    }
+    if (cleanTags.length > 0) {
+      suffixes.push(`#tags:${JSON.stringify(cleanTags)}`);
+    }
+    if (suffixes.length === 0) {
+      return cleanKeterangan;
+    }
+    const suffixBlock = suffixes.join('\n');
+    return cleanKeterangan ? `${cleanKeterangan}\n${suffixBlock}` : suffixBlock;
+  };
 
-  if (suffixes.length === 0) {
+  const combined = buildCombined(cleanEcer);
+  const worstCaseEcer = cleanEcer
+    ? {
+        ...cleanEcer,
+        sisaBatang: Math.max(cleanEcer.sisaBatang, cleanEcer.isiPerBungkus - 1),
+      }
+    : null;
+  const worstCaseCombined = worstCaseEcer ? buildCombined(worstCaseEcer) : combined;
+
+  if (!cleanEcer && cleanAlert === null && cleanTags.length === 0) {
     return {
-      value: cleanKeterangan.slice(0, maxLength),
-      tooLong: cleanKeterangan.length > maxLength,
+      value: combined.slice(0, maxLength),
+      tooLong: combined.length > maxLength,
+      worstCaseTooLong: combined.length > maxLength,
     };
   }
-
-  const suffixBlock = suffixes.join('\n');
-  const combined = cleanKeterangan ? `${cleanKeterangan}\n${suffixBlock}` : suffixBlock;
 
   return {
     value: combined,
     tooLong: combined.length > maxLength,
+    worstCaseTooLong: worstCaseCombined.length > maxLength,
   };
 }
 
@@ -807,6 +822,8 @@ export interface CreateDraftBelanjaItemPayload {
   hargaModal: number;
   qty: number;
   satuan: SatuanBelanja;
+  isManualNew?: boolean;
+  hargaJual?: number;
 }
 
 export type JejakWacSumber = 'stok_awal' | 'koreksi_resmi' | 'belanja_masuk';
@@ -980,7 +997,7 @@ export function hitungRincianProdukBulan(
       totalUnit: number;
       totalBungkus: number;
       totalBatang: number;
-      hasPlain: boolean;
+      totalPlain: number;
       totalPemasukan: number;
       totalModal: number;
       totalKeuntungan: number;
@@ -994,14 +1011,14 @@ export function hitungRincianProdukBulan(
     const { meta } = decodeSaleCatatan(sale.catatan);
     const addBungkus = meta && meta.unit === 'bungkus' ? sale.jumlah : 0;
     const addBatang = meta && meta.unit === 'batang' ? sale.jumlah : 0;
-    const isPlain = !meta;
+    const addPlain = !meta ? sale.jumlah : 0;
 
     const existing = map.get(key);
     if (existing) {
       existing.totalUnit += sale.jumlah;
       existing.totalBungkus += addBungkus;
       existing.totalBatang += addBatang;
-      existing.hasPlain = existing.hasPlain || isPlain;
+      existing.totalPlain += addPlain;
       existing.totalPemasukan += sale.totalPenjualan;
       existing.totalModal += modal;
       existing.totalKeuntungan += sale.totalKeuntungan;
@@ -1011,7 +1028,7 @@ export function hitungRincianProdukBulan(
         totalUnit: sale.jumlah,
         totalBungkus: addBungkus,
         totalBatang: addBatang,
-        hasPlain: isPlain,
+        totalPlain: addPlain,
         totalPemasukan: sale.totalPenjualan,
         totalModal: modal,
         totalKeuntungan: sale.totalKeuntungan,
@@ -1024,8 +1041,14 @@ export function hitungRincianProdukBulan(
       const parts: string[] = [];
       if (row.totalBungkus > 0) parts.push(`${formatAngka(row.totalBungkus)} bks`);
       if (row.totalBatang > 0) parts.push(`${formatAngka(row.totalBatang)} btg`);
-      const unitLabel =
-        parts.length > 0 && !row.hasPlain ? parts.join(' + ') : formatAngka(row.totalUnit);
+      let unitLabel: string;
+      if (parts.length > 0 && row.totalPlain === 0) {
+        unitLabel = parts.join(' + ');
+      } else if (parts.length > 0 && row.totalPlain > 0) {
+        unitLabel = [`${formatAngka(row.totalPlain)} unit`, ...parts].join(' + ');
+      } else {
+        unitLabel = formatAngka(row.totalUnit);
+      }
       return {
         namaBarang: row.namaBarang,
         totalUnit: row.totalUnit,

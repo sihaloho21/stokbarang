@@ -609,15 +609,8 @@ export function DashboardView({
                       <td className="px-5 py-3">
                         <div className="font-medium text-slate-900">{item.nama}</div>
                         {item.tags.length > 0 && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {item.tags.map((tag) => (
-                              <span
-                                key={tag}
-                                className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600"
-                              >
-                                {tag}
-                              </span>
-                            ))}
+                          <div className="mt-0.5 text-xs text-slate-500">
+                            {item.tags.join(' · ')}
                           </div>
                         )}
                       </td>

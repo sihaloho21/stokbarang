@@ -14,6 +14,7 @@ import {
   Receipt,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { BarangFormModal } from './components/BarangFormModal';
@@ -526,9 +527,13 @@ export default function App() {
     setIsSubmitting(true);
     try {
       const result = await createDraftBelanjaInDb(user.uid, catatan, entries);
+      const extraNewInfo =
+        result.createdBarangCount > 0
+          ? ` (${result.createdBarangCount} produk baru juga ditambahkan ke Data Barang)`
+          : '';
       setFeedback({
         type: 'success',
-        message: `Draft daftar belanja (${result.itemCount} barang, ${result.totalBungkus} bungkus) berhasil disimpan.`,
+        message: `Draft daftar belanja (${result.itemCount} barang, ${result.totalBungkus} bungkus) berhasil disimpan${extraNewInfo}.`,
       });
       return true;
     } catch (error) {
@@ -1025,6 +1030,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActivePage('dashboard')}
+            aria-current={activePage === 'dashboard' ? 'page' : undefined}
             className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
               activePage === 'dashboard'
                 ? 'bg-emerald-50 text-emerald-800'
@@ -1043,6 +1049,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActivePage('data-barang')}
+            aria-current={activePage === 'data-barang' ? 'page' : undefined}
             className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
               activePage === 'data-barang'
                 ? 'bg-emerald-50 text-emerald-800'
@@ -1073,6 +1080,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActivePage('kasir')}
+            aria-current={activePage === 'kasir' ? 'page' : undefined}
             className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
               activePage === 'kasir'
                 ? 'bg-emerald-50 text-emerald-800'
@@ -1091,6 +1099,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActivePage('operasional')}
+            aria-current={activePage === 'operasional' ? 'page' : undefined}
             className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
               activePage === 'operasional'
                 ? 'bg-emerald-50 text-emerald-800'
@@ -1109,6 +1118,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActivePage('penggajian')}
+            aria-current={activePage === 'penggajian' ? 'page' : undefined}
             className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
               activePage === 'penggajian'
                 ? 'bg-emerald-50 text-emerald-800'
@@ -1127,6 +1137,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActivePage('laporan')}
+            aria-current={activePage === 'laporan' ? 'page' : undefined}
             className={`flex min-h-[42px] w-full items-center gap-3 whitespace-nowrap rounded-lg px-3.5 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
               activePage === 'laporan'
                 ? 'bg-emerald-50 text-emerald-800'
@@ -1190,10 +1201,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleOpenAddModal}
-                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                aria-label="Tambah Barang"
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 sm:gap-2 sm:px-4"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>Tambah Barang</span>
+                <span className="sm:hidden">Barang</span>
+                <span className="hidden sm:inline">Tambah Barang</span>
               </button>
             </div>
           </div>
@@ -1206,7 +1219,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActivePage('dashboard')}
-              className={`flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+              aria-current={activePage === 'dashboard' ? 'page' : undefined}
+              className={`flex min-h-[44px] min-w-[56px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'dashboard'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -1219,7 +1233,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActivePage('data-barang')}
-              className={`flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+              aria-current={activePage === 'data-barang' ? 'page' : undefined}
+              className={`flex min-h-[44px] min-w-[68px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'data-barang'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -1236,7 +1251,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActivePage('kasir')}
-              className={`flex min-h-[44px] min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+              aria-current={activePage === 'kasir' ? 'page' : undefined}
+              className={`flex min-h-[44px] min-w-[52px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'kasir'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -1248,7 +1264,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActivePage('operasional')}
-              className={`flex min-h-[44px] min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+              aria-current={activePage === 'operasional' ? 'page' : undefined}
+              className={`flex min-h-[44px] min-w-[52px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'operasional'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -1261,7 +1278,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActivePage('penggajian')}
-              className={`flex min-h-[44px] min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+              aria-current={activePage === 'penggajian' ? 'page' : undefined}
+              className={`flex min-h-[44px] min-w-[52px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'penggajian'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -1274,7 +1292,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActivePage('laporan')}
-              className={`flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
+              aria-current={activePage === 'laporan' ? 'page' : undefined}
+              className={`flex min-h-[44px] min-w-[56px] flex-1 flex-col items-center justify-center gap-0.5 border-b-2 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors sm:flex-row sm:gap-1.5 sm:py-0 sm:text-sm ${
                 activePage === 'laporan'
                   ? 'border-emerald-600 text-emerald-700'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -1432,13 +1451,21 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed right-4 bottom-4 z-40 rounded-lg border bg-white px-4 py-3 text-sm font-medium shadow-lg ${
+          className={`fixed right-4 bottom-4 z-40 flex max-w-[calc(100vw-2rem)] items-center gap-2.5 rounded-lg border bg-white py-2.5 pr-2.5 pl-4 text-sm font-medium shadow-lg ${
             feedback.type === 'error'
               ? 'border-red-200 text-red-700'
               : 'border-emerald-200 text-emerald-800'
           }`}
         >
-          {feedback.message}
+          <span className="min-w-0 leading-snug">{feedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Tutup notifikasi"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
       )}
 

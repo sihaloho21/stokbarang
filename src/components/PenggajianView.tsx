@@ -1,16 +1,17 @@
 import {
   AlertTriangle,
   Banknote,
+  CalendarPlus,
   CheckCircle2,
   FileText,
   Pencil,
   Plus,
   Search,
-  Sparkles,
   Tag,
   Trash2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { formatAngka, formatRupiah } from '../types/inventory';
@@ -363,7 +364,7 @@ export function PenggajianView({
             <input
               type="month"
               aria-label="Pilih bulan periode tertentu"
-              value={selectedPeriode === 'semua' ? currentMonth : selectedPeriode}
+              value={selectedPeriode === 'semua' ? '' : selectedPeriode}
               onChange={(e) => {
                 if (e.target.value) setSelectedPeriode(e.target.value);
               }}
@@ -517,7 +518,7 @@ export function PenggajianView({
                     onClick={() => void handleGenerateBatch()}
                     className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50"
                   >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
                       Buat Gaji {formatPeriodeBulan(targetBatchPeriode)} ({missingActiveEmployees.length})
                     </span>
@@ -566,8 +567,18 @@ export function PenggajianView({
               aria-label={
                 activeTab === 'penggajian' ? 'Cari catatan penggajian' : 'Cari data karyawan'
               }
-              className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+              className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-9 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Hapus pencarian"
+                className="absolute top-1/2 right-2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {activeTab === 'penggajian' && (
@@ -649,7 +660,7 @@ export function PenggajianView({
                     onClick={() => void handleGenerateBatch()}
                     className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
                   >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
                       Buat Gaji {formatPeriodeBulan(targetBatchPeriode)} ({missingActiveEmployees.length})
                     </span>
@@ -797,7 +808,7 @@ export function PenggajianView({
                             disabled={isSubmitting}
                             onClick={() => handleOpenEditPenggajian(rec)}
                             aria-label={`Edit gaji ${rec.namaKaryawan}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
                           >
                             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -806,7 +817,7 @@ export function PenggajianView({
                             disabled={isSubmitting}
                             onClick={() => setDeletingTarget({ kind: 'penggajian', item: rec })}
                             aria-label={`Hapus gaji ${rec.namaKaryawan}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -1028,7 +1039,7 @@ export function PenggajianView({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3.5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-600">
                 <AlertTriangle className="h-5 w-5" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1">

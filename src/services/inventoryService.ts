@@ -444,6 +444,7 @@ export async function createDraftBelanjaInDb(
   itemCount: number;
   totalBungkus: number;
   totalBelanjaModal: number;
+  createdBarangCount: number;
 }> {
   if (entries.length === 0) {
     throw new Error('Pilih minimal satu barang terlebih dahulu.');
@@ -454,11 +455,48 @@ export async function createDraftBelanjaInDb(
 
   let grandTotalBungkus = 0;
   let grandTotalModal = 0;
+  const manualNewEntries: Array<{
+    newBarangId: string;
+    namaBarang: string;
+    hargaModal: number;
+    hargaJual: number;
+  }> = [];
 
   const preparedItems = entries.map((entry) => {
-    if (!Number.isInteger(entry.qty) || entry.qty < 1 || entry.qty > DRAFT_QTY_MAX) {
-      throw new Error(`QTY untuk "${entry.namaBarang}" tidak valid.`);
+    const cleanNama = entry.namaBarang.trim().slice(0, BARANG_NAMA_MAX_LENGTH);
+    if (!cleanNama) {
+      throw new Error('Nama barang pada daftar belanja wajib diisi.');
     }
+    if (!Number.isInteger(entry.qty) || entry.qty < 1 || entry.qty > DRAFT_QTY_MAX) {
+      throw new Error(`QTY untuk "${cleanNama}" tidak valid.`);
+    }
+    if (
+      !Number.isFinite(entry.hargaModal) ||
+      entry.hargaModal < 0 ||
+      entry.hargaModal > BARANG_HARGA_MAX
+    ) {
+      throw new Error(`Harga modal untuk "${cleanNama}" tidak valid.`);
+    }
+
+    const safeHargaJualRaw =
+      typeof entry.hargaJual === 'number' && Number.isFinite(entry.hargaJual)
+        ? entry.hargaJual
+        : entry.hargaModal;
+    if (safeHargaJualRaw < 0 || safeHargaJualRaw > BARANG_HARGA_MAX) {
+      throw new Error(`Harga jual untuk "${cleanNama}" tidak valid.`);
+    }
+
+    let resolvedBarangId = entry.barangId;
+    if (entry.isManualNew) {
+      resolvedBarangId = generateRecordId();
+      manualNewEntries.push({
+        newBarangId: resolvedBarangId,
+        namaBarang: cleanNama,
+        hargaModal: Math.round(entry.hargaModal),
+        hargaJual: Math.round(safeHargaJualRaw),
+      });
+    }
+
     const multiplier = entry.satuan === 'slop' ? SLOP_MULTIPLIER : 1;
     const totalBungkus = entry.qty * multiplier;
     const subtotalModal = entry.hargaModal * totalBungkus;
@@ -468,8 +506,8 @@ export async function createDraftBelanjaInDb(
 
     return {
       id: generateRecordId(),
-      barangId: entry.barangId,
-      namaBarang: entry.namaBarang.trim().slice(0, BARANG_NAMA_MAX_LENGTH),
+      barangId: resolvedBarangId,
+      namaBarang: cleanNama,
       hargaModal: entry.hargaModal,
       qty: entry.qty,
       satuan: entry.satuan,
@@ -477,6 +515,41 @@ export async function createDraftBelanjaInDb(
       subtotalModal,
     };
   });
+
+  if (manualNewEntries.length > 0) {
+    const barangBatch = writeBatch(db);
+    for (const newEntry of manualNewEntries) {
+      barangBatch.set(doc(db, BARANG_COLLECTION, newEntry.newBarangId), {
+        ownerId: uid,
+        nama: newEntry.namaBarang,
+        hargaModal: newEntry.hargaModal,
+        hargaJual: newEntry.hargaJual,
+        stok: 0,
+        keterangan: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      barangBatch.set(doc(db, JEJAK_WAC_COLLECTION, generateRecordId()), {
+        ownerId: uid,
+        barangId: newEntry.newBarangId,
+        namaBarang: newEntry.namaBarang,
+        sumber: 'stok_awal' as JejakWacSumber,
+        hppSebelumnya: 0,
+        hppBaru: newEntry.hargaModal,
+        hargaBeliBaru: newEntry.hargaModal,
+        stokSebelumnya: 0,
+        qtyMasuk: 0,
+        stokSesudah: 0,
+        alasan: 'Pencatatan produk baru dari Daftar Belanja Grosir',
+        createdAt: serverTimestamp(),
+      });
+    }
+    try {
+      await barangBatch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, BARANG_COLLECTION);
+    }
+  }
 
   const draftId = generateRecordId();
   const safeCatatan = catatan.trim().slice(0, DRAFT_CATATAN_MAX_LENGTH);
@@ -524,6 +597,7 @@ export async function createDraftBelanjaInDb(
       itemCount: preparedItems.length,
       totalBungkus: grandTotalBungkus,
       totalBelanjaModal: grandTotalModal,
+      createdBarangCount: manualNewEntries.length,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `${DRAFT_BELANJA_COLLECTION}/${draftId}`);
@@ -1108,7 +1182,7 @@ export async function createBarangInDb(
     data.batasAlert,
     data.eceranConfig ?? null
   );
-  if (encodedKeterangan.tooLong) {
+  if (encodedKeterangan.worstCaseTooLong) {
     throw new Error(
       `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
     );
@@ -1160,7 +1234,7 @@ export async function updateBarangInDb(
     data.batasAlert,
     data.eceranConfig ?? null
   );
-  if (encodedKeterangan.tooLong) {
+  if (encodedKeterangan.worstCaseTooLong) {
     throw new Error(
       `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
     );
@@ -1215,7 +1289,7 @@ export async function updateBarangBatasAlertInDb(
         batasAlert,
         decoded.eceranConfig
       );
-      if (encoded.tooLong) {
+      if (encoded.worstCaseTooLong) {
         throw new Error(
           `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas maksimal ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`
         );
