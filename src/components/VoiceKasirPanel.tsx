@@ -1,5 +1,6 @@
 import { AlertCircle, Check, Mic, Plus, RotateCcw, Square, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { auth } from '../firebase';
 import {
   BarangItem,
   SaleSatuanType,
@@ -91,6 +92,19 @@ function parsePositiveInt(raw: string): number | null {
   if (!trimmed || !/^\d+$/.test(trimmed)) return null;
   const num = Number(trimmed);
   return Number.isInteger(num) && num >= 1 ? num : null;
+}
+
+function isVoiceWeightUnit(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower === 'kg' ||
+    lower === 'kilo' ||
+    lower === 'kilogram' ||
+    lower === 'ons' ||
+    lower === 'g' ||
+    lower === 'gr' ||
+    lower.includes('gram')
+  );
 }
 
 function normalizeVoiceWeightUnit(raw: string): WeightSaleUnitType {
@@ -196,6 +210,13 @@ export function VoiceKasirPanel({
         return;
       }
 
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali untuk menggunakan kasir suara.');
+      }
+      const idToken = await currentUser.getIdToken();
+      if (!isMountedRef.current) return;
+
       const audioBase64 = await blobToBase64(blob);
       if (!isMountedRef.current) return;
       const currentItems = itemsRef.current;
@@ -204,6 +225,7 @@ export function VoiceKasirPanel({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
           audioBase64,
@@ -268,7 +290,7 @@ export function VoiceKasirPanel({
             let parsedJumlah = 1;
             const numRaw = Number(entry.jumlah);
 
-            if (matchedItem?.timbangConfig) {
+            if (matchedItem?.timbangConfig || (!matchedItem && isVoiceWeightUnit(rawSatuan))) {
               const weightUnit = normalizeVoiceWeightUnit(rawSatuan);
               normalizedSatuan = weightUnit;
               if (Number.isFinite(numRaw) && numRaw > 0) {

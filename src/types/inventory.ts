@@ -1044,6 +1044,40 @@ export interface CreateDraftBelanjaItemPayload {
   isTimbang?: boolean;
 }
 
+export interface BarangMasukExistingEntryPayload {
+  kind: 'existing';
+  barangId: string;
+  namaBarang: string;
+  qty: number;
+  satuan: SatuanBelanja;
+  hargaBeliPerSatuan: number;
+}
+
+export interface BarangMasukNewEntryPayload {
+  kind: 'new';
+  nama: string;
+  tags: string[];
+  isTimbang: boolean;
+  eceranConfig: EceranRokokConfig | null;
+  hargaJual: number;
+  qty: number;
+  satuan: SatuanBelanja;
+  hargaBeliPerSatuan: number;
+}
+
+export type BarangMasukEntryPayload =
+  | BarangMasukExistingEntryPayload
+  | BarangMasukNewEntryPayload;
+
+export interface BarangMasukResult {
+  itemCount: number;
+  existingCount: number;
+  createdCount: number;
+  totalBungkus: number;
+  totalGram: number;
+  totalModalBelanja: number;
+}
+
 export type JejakWacSumber = 'stok_awal' | 'koreksi_resmi' | 'belanja_masuk';
 
 export interface JejakWacItem {
@@ -1129,18 +1163,24 @@ export function hitungRingkasanStok(items: BarangItem[]): RingkasanStok {
   );
 }
 
+export function parseFlexibleLocalDate(isoOrDate: string): Date {
+  const trimmed = isoOrDate.trim();
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnlyMatch) {
+    return new Date(
+      Number(dateOnlyMatch[1]),
+      Number(dateOnlyMatch[2]) - 1,
+      Number(dateOnlyMatch[3]),
+      12,
+      0,
+      0
+    );
+  }
+  return new Date(trimmed);
+}
+
 export function isSameLocalDate(isoDate: string, referenceDate = new Date()): boolean {
-  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
-  const target = dateOnlyMatch
-    ? new Date(
-        Number(dateOnlyMatch[1]),
-        Number(dateOnlyMatch[2]) - 1,
-        Number(dateOnlyMatch[3]),
-        12,
-        0,
-        0
-      )
-    : new Date(isoDate);
+  const target = parseFlexibleLocalDate(isoDate);
   if (Number.isNaN(target.getTime())) return false;
   return (
     target.getFullYear() === referenceDate.getFullYear() &&
@@ -1157,7 +1197,7 @@ export function getTodayInputDateString(referenceDate = new Date()): string {
 }
 
 export function getMonthKeyFromIso(isoDate: string): string | null {
-  const date = new Date(isoDate);
+  const date = parseFlexibleLocalDate(isoDate);
   if (Number.isNaN(date.getTime())) return null;
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -1184,7 +1224,7 @@ export function hitungLaporanBulanan(
   >();
 
   for (const sale of sales) {
-    const date = new Date(sale.tanggal);
+    const date = parseFlexibleLocalDate(sale.tanggal);
     if (Number.isNaN(date.getTime())) continue;
 
     const year = date.getFullYear();
@@ -1389,8 +1429,17 @@ export function formatRupiah(value: number): string {
 }
 
 export function formatTanggalJam(isoDate: string): string {
-  const date = new Date(isoDate);
+  const trimmed = isoDate.trim();
+  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+  const date = parseFlexibleLocalDate(trimmed);
   if (Number.isNaN(date.getTime())) return '-';
+  if (isDateOnly) {
+    return new Intl.DateTimeFormat('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    }).format(date);
+  }
   return new Intl.DateTimeFormat('id-ID', {
     day: '2-digit',
     month: 'short',
@@ -1883,7 +1932,7 @@ export function hitungAnalisisRokok(params: {
       rokokById.get(sale.barangId) ?? rokokByName.get(sale.namaBarang.trim().toLowerCase());
     if (!matched) continue;
 
-    const saleTime = new Date(sale.tanggal).getTime();
+    const saleTime = parseFlexibleLocalDate(sale.tanggal).getTime();
     if (Number.isNaN(saleTime)) continue;
 
     const acc = accMap.get(matched.id);
@@ -2560,7 +2609,7 @@ export function hitungTerjualProdukPerRentang(params: {
   }
 
   for (const sale of params.sales) {
-    const saleTime = new Date(sale.tanggal).getTime();
+    const saleTime = parseFlexibleLocalDate(sale.tanggal).getTime();
     if (Number.isNaN(saleTime) || saleTime < startTimestamp || saleTime > endTimestamp) {
       continue;
     }

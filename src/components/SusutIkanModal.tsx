@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   History,
@@ -64,24 +64,39 @@ export const SusutIkanModal: React.FC<SusutIkanModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const prevIsOpenRef = useRef(false);
 
   useEffect(() => {
+    const wasOpen = prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
     if (!isOpen) return;
-    setActiveTab('catat');
-    const fallbackId =
-      initialBarangId && timbangItems.some((item) => item.id === initialBarangId)
-        ? initialBarangId
-        : timbangItems[0]?.id ?? '';
-    setSelectedBarangId(fallbackId);
-    setJenisSusut('ikan_mati');
-    setWeightUnit('kg');
-    setQtyInput('');
-    setTanggal(getTodayInputDateString());
-    setAlasan('');
-    setError(null);
-    setSubmitting(false);
-    setDeletingId(null);
-  }, [isOpen, initialBarangId, timbangItems]);
+
+    if (!wasOpen) {
+      setActiveTab('catat');
+      const fallbackId =
+        initialBarangId && timbangItems.some((item) => item.id === initialBarangId)
+          ? initialBarangId
+          : timbangItems[0]?.id ?? '';
+      setSelectedBarangId(fallbackId);
+      setJenisSusut('ikan_mati');
+      setWeightUnit('kg');
+      setQtyInput('');
+      setTanggal(getTodayInputDateString());
+      setAlasan('');
+      setError(null);
+      setSubmitting(false);
+      setDeletingId(null);
+      return;
+    }
+
+    if (!selectedBarangId || !timbangItems.some((item) => item.id === selectedBarangId)) {
+      const fallbackId =
+        initialBarangId && timbangItems.some((item) => item.id === initialBarangId)
+          ? initialBarangId
+          : timbangItems[0]?.id ?? '';
+      setSelectedBarangId(fallbackId);
+    }
+  }, [isOpen, initialBarangId, timbangItems, selectedBarangId]);
 
   const selectedItem = useMemo(
     () => timbangItems.find((item) => item.id === selectedBarangId) ?? null,

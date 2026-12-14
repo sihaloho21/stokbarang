@@ -18,6 +18,7 @@ import {
   getMonthKeyFromIso,
   hitungLaporanBulanan,
   hitungRincianProdukBulan,
+  parseFlexibleLocalDate,
 } from '../types/inventory';
 import { BiayaOperasionalItem } from '../types/operasional';
 import { PenggajianItem, formatTanggalSingkat } from '../types/payroll';
@@ -303,7 +304,11 @@ export function LaporanView({
     if (!activeMonth) return [];
     return sales
       .filter((sale) => getMonthKeyFromIso(sale.tanggal) === activeMonth.monthKey)
-      .sort((a, b) => new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime());
+      .sort(
+        (a, b) =>
+          parseFlexibleLocalDate(b.tanggal).getTime() -
+          parseFlexibleLocalDate(a.tanggal).getTime()
+      );
   }, [sales, activeMonth]);
 
   return (

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import crypto from 'crypto';
 import express, {
   type NextFunction,
   type Request,
@@ -40,6 +41,180 @@ const ALLOWED_AUDIO_MIME_TYPES = new Set([
 const PORT = Number(process.env.PORT) || 3000;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const GOOGLE_SECURE_TOKEN_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const VOICE_RATE_LIMIT_WINDOW_MS = 60_000;
+const VOICE_RATE_LIMIT_MAX_REQUESTS = 20;
+const MAX_AUDIO_DECODED_BYTES = Math.floor(10.5 * 1024 * 1024);
+
+let cachedFirebaseProjectId: string | null | undefined;
+let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+const voiceRateLimiterStore = new Map<string, number[]>();
+
+function getFirebaseProjectId(): string | null {
+  if (cachedFirebaseProjectId !== undefined) return cachedFirebaseProjectId;
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+        projectId?: unknown;
+      };
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        cachedFirebaseProjectId = parsed.projectId.trim();
+        return cachedFirebaseProjectId;
+      }
+    }
+  } catch {
+    // Fallback to environment variables
+  }
+  const envProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
+    null;
+  cachedFirebaseProjectId = envProjectId;
+  return cachedFirebaseProjectId;
+}
+
+function decodeBase64UrlToBuffer(segment: string): Buffer {
+  const base64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLength = (4 - (base64.length % 4)) % 4;
+  return Buffer.from(base64 + '='.repeat(padLength), 'base64');
+}
+
+async function fetchGoogleSecureTokenCerts(
+  forceRefresh = false
+): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && cachedCerts.expiresAt > now) {
+    return cachedCerts.certs;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(GOOGLE_SECURE_TOKEN_CERTS_URL, {
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Cert fetch failed with status ${res.status}`);
+    }
+    const certs = (await res.json()) as Record<string, string>;
+    const cacheControl = res.headers.get('cache-control') || '';
+    const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+    const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 300;
+    cachedCerts = {
+      certs,
+      expiresAt: now + maxAgeSec * 1000,
+    };
+    return certs;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseUser | null> {
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    throw new Error('Konfigurasi Firebase projectId tidak ditemukan pada server.');
+  }
+
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, signatureB64] = parts;
+  if (!headerB64 || !payloadB64 || !signatureB64) return null;
+
+  let header: { alg?: unknown; kid?: unknown };
+  let payload: {
+    iss?: unknown;
+    aud?: unknown;
+    sub?: unknown;
+    exp?: unknown;
+    iat?: unknown;
+    auth_time?: unknown;
+    email?: unknown;
+    email_verified?: unknown;
+    firebase?: { sign_in_provider?: unknown };
+  };
+
+  try {
+    header = JSON.parse(decodeBase64UrlToBuffer(headerB64).toString('utf8')) as typeof header;
+    payload = JSON.parse(decodeBase64UrlToBuffer(payloadB64).toString('utf8')) as typeof payload;
+  } catch {
+    return null;
+  }
+
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return null;
+  }
+
+  let certs = await fetchGoogleSecureTokenCerts(false);
+  let pem = certs[header.kid];
+  if (!pem) {
+    certs = await fetchGoogleSecureTokenCerts(true);
+    pem = certs[header.kid];
+  }
+  if (!pem) return null;
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const sigValid = verifier.verify(pem, decodeBase64UrlToBuffer(signatureB64));
+  if (!sigValid) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    typeof payload.sub !== 'string' ||
+    payload.sub.length === 0 ||
+    payload.sub.length > 128
+  ) {
+    return null;
+  }
+  if (payload.aud !== projectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+  if (typeof payload.auth_time !== 'number' || payload.auth_time > nowSec + 300) {
+    return null;
+  }
+  if (payload.firebase?.sign_in_provider === 'anonymous') return null;
+  if (payload.email_verified !== true) return null;
+
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : '',
+  };
+}
+
+function checkVoiceRateLimit(rateKey: string): boolean {
+  const now = Date.now();
+  const windowStart = now - VOICE_RATE_LIMIT_WINDOW_MS;
+
+  if (voiceRateLimiterStore.size > 500) {
+    for (const [key, timestamps] of voiceRateLimiterStore.entries()) {
+      const active = timestamps.filter((t) => t > windowStart);
+      if (active.length === 0) {
+        voiceRateLimiterStore.delete(key);
+      } else {
+        voiceRateLimiterStore.set(key, active);
+      }
+    }
+  }
+
+  const recent = (voiceRateLimiterStore.get(rateKey) ?? []).filter((t) => t > windowStart);
+  if (recent.length >= VOICE_RATE_LIMIT_MAX_REQUESTS) {
+    voiceRateLimiterStore.set(rateKey, recent);
+    return false;
+  }
+  recent.push(now);
+  voiceRateLimiterStore.set(rateKey, recent);
+  return true;
+}
 
 let cachedAiClient: GoogleGenAI | null = null;
 
@@ -557,6 +732,7 @@ function parseTranscriptFallback(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
 
   app.use(express.json({ limit: '15mb' }));
@@ -567,6 +743,45 @@ async function startServer() {
 
   app.post('/api/voice-parse', async (req: Request, res: Response) => {
     try {
+      const authHeader = req.headers.authorization;
+      const bearerToken =
+        typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : '';
+
+      if (!bearerToken) {
+        res.status(401).json({
+          error: 'Autentikasi diperlukan untuk menggunakan fitur kasir suara.',
+        });
+        return;
+      }
+
+      let verifiedUser: VerifiedFirebaseUser | null = null;
+      try {
+        verifiedUser = await verifyFirebaseIdToken(bearerToken);
+      } catch (verifyErr) {
+        console.error('Firebase token verification error:', verifyErr);
+        res.status(503).json({
+          error: 'Gagal memverifikasi sesi login. Silakan coba lagi sebentar lagi.',
+        });
+        return;
+      }
+
+      if (!verifiedUser) {
+        res.status(401).json({
+          error: 'Sesi login tidak valid atau telah berakhir. Silakan login kembali.',
+        });
+        return;
+      }
+
+      const rateKey = verifiedUser.uid || req.ip || 'unknown';
+      if (!checkVoiceRateLimit(rateKey)) {
+        res.status(429).json({
+          error: 'Terlalu banyak permintaan kasir suara. Tunggu sebentar lalu coba lagi.',
+        });
+        return;
+      }
+
       const ai = getAiClient();
       if (!ai) {
         res.status(500).json({
@@ -576,20 +791,36 @@ async function startServer() {
       }
 
       const body = req.body as Record<string, unknown> | undefined;
-      const audioBase64 = typeof body?.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      const rawAudioBase64 = typeof body?.audioBase64 === 'string' ? body.audioBase64.replace(/\s+/g, '') : '';
       const mimeType = normalizeMimeType(body?.mimeType);
       const catalog = sanitizeCatalog(body?.catalog);
 
-      if (!audioBase64) {
+      if (!rawAudioBase64) {
         res.status(400).json({ error: 'Data rekaman suara tidak boleh kosong.' });
         return;
       }
-      if (audioBase64.length > 14 * 1024 * 1024) {
+      if (rawAudioBase64.length > 14 * 1024 * 1024) {
         res.status(413).json({
           error: 'Durasi rekaman terlalu panjang. Silakan rekam ulang lebih singkat.',
         });
         return;
       }
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawAudioBase64) || rawAudioBase64.length % 4 !== 0) {
+        res.status(400).json({ error: 'Format data rekaman audio tidak valid.' });
+        return;
+      }
+      const decodedAudioBytes = Buffer.byteLength(rawAudioBase64, 'base64');
+      if (decodedAudioBytes < 64) {
+        res.status(400).json({ error: 'Rekaman suara terlalu singkat.' });
+        return;
+      }
+      if (decodedAudioBytes > MAX_AUDIO_DECODED_BYTES) {
+        res.status(413).json({
+          error: 'Durasi rekaman terlalu panjang. Silakan rekam ulang lebih singkat.',
+        });
+        return;
+      }
+      const audioBase64 = rawAudioBase64;
       if (!mimeType) {
         res.status(400).json({ error: 'Format audio tidak didukung oleh sistem.' });
         return;

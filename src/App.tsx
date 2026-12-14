@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   Package,
+  PackagePlus,
   Plus,
   Receipt,
   Users,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { BarangFormModal } from './components/BarangFormModal';
+import { BarangMasukModal } from './components/BarangMasukModal';
 import { BarangTableView } from './components/BarangTableView';
 import { CancelSaleConfirmModal } from './components/CancelSaleConfirmModal';
 import { DashboardView } from './components/DashboardView';
@@ -53,6 +55,7 @@ import {
   deletePenggajianInDb,
   deleteSusutStokInDb,
   koreksiHppResmiInDb,
+  recordBarangMasukBatchInDb,
   recordSalesBatchInDb,
   removeDraftBelanjaItemInDb,
   saveLowStockThresholdInDb,
@@ -72,6 +75,7 @@ import {
 import {
   ActivePage,
   BarangItem,
+  BarangMasukEntryPayload,
   CreateDraftBelanjaItemPayload,
   CreateStokOpnamePayload,
   CreateSusutStokInput,
@@ -212,7 +216,14 @@ function formatWriteError(error: unknown): string {
     message.includes('Jumlah sisa batang fisik') ||
     message.includes('Isi stok fisik') ||
     message.includes('Salah satu barang tidak ditemukan') ||
-    message.includes('Total kuantitas pada daftar belanja')
+    message.includes('Total kuantitas pada daftar belanja') ||
+    message.includes('dicatat masuk ke stok') ||
+    message.includes('pencatatan barang masuk') ||
+    message.includes('Nama produk baru wajib diisi') ||
+    message.includes('Harga jual untuk') ||
+    message.includes('Harga beli') ||
+    message.includes('tidak ditemukan di Data Barang') ||
+    message.includes('Tag atau konfigurasi')
   ) {
     return message;
   }
@@ -245,6 +256,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isBarangMasukOpen, setIsBarangMasukOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<BarangItem | null>(null);
   const [koreksiHppBarangId, setKoreksiHppBarangId] = useState<string | null>(null);
   const [deletingItem, setDeletingItem] = useState<BarangItem | null>(null);
@@ -284,6 +296,7 @@ export default function App() {
         setLowStockThreshold(DEFAULT_LOW_STOCK_THRESHOLD);
         setLowStockConfigDocId(null);
         setBarangStockAlertOnly(false);
+        setIsBarangMasukOpen(false);
         setDataLoading(false);
       }
     });
@@ -1100,6 +1113,37 @@ export default function App() {
     }
   }
 
+  async function handleRecordBarangMasuk(
+    entries: BarangMasukEntryPayload[],
+    catatan: string
+  ): Promise<boolean> {
+    if (!user) return false;
+    setIsSubmitting(true);
+    try {
+      const result = await recordBarangMasukBatchInDb(user.uid, entries, catatan);
+      const qtySummary =
+        result.totalBungkus > 0 && result.totalGram > 0
+          ? `+${formatAngka(result.totalBungkus)} bks & +${formatBeratGram(result.totalGram)}`
+          : result.totalGram > 0
+            ? `+${formatBeratGram(result.totalGram)}`
+            : `+${formatAngka(result.totalBungkus)} bks`;
+      const newInfo =
+        result.createdCount > 0
+          ? ` (${formatAngka(result.createdCount)} produk baru)`
+          : '';
+      setFeedback({
+        type: 'success',
+        message: `Barang masuk ${formatAngka(result.itemCount)} jenis (${qtySummary})${newInfo} & modal WAC berhasil diperbarui.`,
+      });
+      return true;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return false;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
   const availableTags = useMemo(() => collectAvailableTags(items), [items]);
   const lowStockSummary = useMemo(
     () => hitungPeringatanStok(items, lowStockThreshold),
@@ -1362,6 +1406,16 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => setIsBarangMasukOpen(true)}
+                aria-label="Barang Masuk"
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-600 bg-white px-3 py-2 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 sm:gap-2 sm:px-3.5"
+              >
+                <PackagePlus className="h-4 w-4" aria-hidden="true" />
+                <span className="sm:hidden">Masuk</span>
+                <span className="hidden sm:inline">Barang Masuk</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleOpenAddModal}
                 aria-label="Tambah Barang"
                 className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 sm:gap-2 sm:px-4"
@@ -1588,6 +1642,19 @@ export default function App() {
         onClose={handleCloseFormModal}
         onSave={handleSaveBarang}
         onOpenKoreksiHpp={(item) => setKoreksiHppBarangId(item.id)}
+      />
+
+      <BarangMasukModal
+        isOpen={isBarangMasukOpen}
+        items={items}
+        wacLogs={wacLogs}
+        availableTags={availableTags}
+        lowStockThreshold={lowStockThreshold}
+        isSubmitting={isSubmitting}
+        onClose={() => {
+          if (!isSubmitting) setIsBarangMasukOpen(false);
+        }}
+        onSubmit={handleRecordBarangMasuk}
       />
 
       <KoreksiHppModal

@@ -32,6 +32,7 @@ import {
   hitungRingkasanHarian,
   hitungRingkasanSusutHarian,
   isSameLocalDate,
+  parseFlexibleLocalDate,
   parseInputDateToLocalDate,
 } from '../types/inventory';
 
@@ -291,7 +292,11 @@ export function LaporanHarianPanel({
     const refDate = parseInputDateToLocalDate(selectedDate);
     return sales
       .filter((sale) => isSameLocalDate(sale.tanggal, refDate))
-      .sort((a, b) => new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime());
+      .sort(
+        (a, b) =>
+          parseFlexibleLocalDate(b.tanggal).getTime() -
+          parseFlexibleLocalDate(a.tanggal).getTime()
+      );
   }, [sales, selectedDate]);
 
   const displayedRestockList = useMemo(() => {

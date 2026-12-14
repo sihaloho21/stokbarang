@@ -369,6 +369,7 @@ export function BarangFormModal({
   }
 
   function handleApplyPreset(preset: EceranRokokPreset) {
+    const willFillNama = values.nama.trim() === '';
     setValues((prev) => ({
       ...prev,
       nama: prev.nama.trim() === '' ? preset.label : prev.nama,
@@ -383,7 +384,7 @@ export function BarangFormModal({
     }));
     setErrors((prev) => ({
       ...prev,
-      nama: prev.nama && values.nama.trim() === '' ? undefined : prev.nama,
+      nama: prev.nama && willFillNama ? undefined : prev.nama,
       isiPerBungkus: undefined,
       hargaBatang: undefined,
       paketQty: undefined,

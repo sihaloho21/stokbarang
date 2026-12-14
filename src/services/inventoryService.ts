@@ -17,6 +17,8 @@ import {
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   BarangItem,
+  BarangMasukEntryPayload,
+  BarangMasukResult,
   CreateDraftBelanjaItemPayload,
   CreateSusutStokInput,
   DEFAULT_LOW_STOCK_THRESHOLD,
@@ -47,12 +49,17 @@ import {
   encodeKeteranganWithTags,
   encodeLowStockConfigPayload,
   encodeSaleCatatanWithMeta,
+  formatAngka,
+  formatAngkaDesimal,
   formatBeratGram,
+  formatRupiah,
   getTotalBatang,
   hitungPenjualanItem,
   hitungPreviewOpnameItem,
   hitungWac,
   isWeightUnit,
+  normalizeEceranConfig,
+  parseFlexibleLocalDate,
   toGramFromWeightUnit,
 } from '../types/inventory';
 import {
@@ -222,7 +229,11 @@ export function subscribePenjualan(
         };
       });
 
-      mapped.sort((a, b) => new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime());
+      mapped.sort(
+        (a, b) =>
+          parseFlexibleLocalDate(b.tanggal).getTime() -
+          parseFlexibleLocalDate(a.tanggal).getTime()
+      );
       onData(mapped);
     },
     (error) => {
@@ -1075,6 +1086,360 @@ export async function approveDraftBelanjaInDb(
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `${DRAFT_BELANJA_COLLECTION}/${draftId}`);
+  }
+}
+
+export async function recordBarangMasukBatchInDb(
+  uid: string,
+  entries: BarangMasukEntryPayload[],
+  catatan: string
+): Promise<BarangMasukResult> {
+  if (entries.length === 0) {
+    throw new Error('Pilih minimal satu barang untuk dicatat masuk ke stok.');
+  }
+  if (entries.length > DRAFT_MAX_ITEMS) {
+    throw new Error(`Maksimal ${DRAFT_MAX_ITEMS} baris dalam satu pencatatan barang masuk.`);
+  }
+
+  const safeCatatan = catatan.trim().slice(0, DRAFT_CATATAN_MAX_LENGTH);
+
+  interface ValidatedExistingAgg {
+    barangId: string;
+    namaFallback: string;
+    baseQty: number;
+    totalCost: number;
+    hasKg: boolean;
+    hasNonKg: boolean;
+    summaryParts: string[];
+  }
+
+  interface ValidatedNewProduct {
+    newBarangId: string;
+    nama: string;
+    encodedKeterangan: string;
+    hargaModalPerBase: number;
+    hargaJual: number;
+    baseQty: number;
+    totalCost: number;
+    isTimbang: boolean;
+    reasonText: string;
+  }
+
+  const existingAggMap = new Map<string, ValidatedExistingAgg>();
+  const newProducts: ValidatedNewProduct[] = [];
+  let totalBungkus = 0;
+  let totalGram = 0;
+  let totalModalBelanja = 0;
+
+  for (const entry of entries) {
+    const labelNama =
+      entry.kind === 'new' ? entry.nama.trim() : entry.namaBarang.trim();
+    const isKg = entry.satuan === 'kg';
+
+    let safeQty = entry.qty;
+    if (isKg) {
+      if (
+        !Number.isFinite(entry.qty) ||
+        entry.qty < 0.001 ||
+        entry.qty > DRAFT_KG_QTY_MAX
+      ) {
+        throw new Error(`Berat (kg) untuk "${labelNama || 'barang'}" tidak valid.`);
+      }
+      safeQty = Math.round(entry.qty * TIMBANG_GRAM_PER_KG) / TIMBANG_GRAM_PER_KG;
+      if (safeQty < 0.001) {
+        throw new Error(`Berat (kg) untuk "${labelNama || 'barang'}" minimal 0,001 kg.`);
+      }
+    } else if (
+      !Number.isInteger(entry.qty) ||
+      entry.qty < 1 ||
+      entry.qty > DRAFT_QTY_MAX
+    ) {
+      throw new Error(`QTY untuk "${labelNama || 'barang'}" tidak valid.`);
+    }
+
+    if (
+      !Number.isFinite(entry.hargaBeliPerSatuan) ||
+      entry.hargaBeliPerSatuan < 0 ||
+      entry.hargaBeliPerSatuan > BARANG_HARGA_MAX
+    ) {
+      throw new Error(`Harga beli untuk "${labelNama || 'barang'}" tidak valid.`);
+    }
+
+    const safeHargaBeliPerSatuan = Math.round(entry.hargaBeliPerSatuan);
+    const baseQty = isKg
+      ? Math.round(safeQty * TIMBANG_GRAM_PER_KG)
+      : safeQty * (entry.satuan === 'slop' ? SLOP_MULTIPLIER : 1);
+
+    if (baseQty < 1 || baseQty > BARANG_STOK_MAX) {
+      throw new Error(`Jumlah masuk untuk "${labelNama || 'barang'}" melebihi batas maksimum.`);
+    }
+
+    const rowTotalCost = isKg
+      ? Math.round(safeHargaBeliPerSatuan * (baseQty / TIMBANG_GRAM_PER_KG))
+      : safeHargaBeliPerSatuan * safeQty;
+
+    const hargaModalPerBase = isKg
+      ? safeHargaBeliPerSatuan
+      : Math.round(rowTotalCost / baseQty);
+
+    if (hargaModalPerBase > BARANG_HARGA_MAX) {
+      throw new Error(`Harga beli satuan untuk "${labelNama || 'barang'}" terlalu besar.`);
+    }
+
+    const unitText = isKg
+      ? `${formatAngkaDesimal(safeQty, 3)} kg @ ${formatRupiah(safeHargaBeliPerSatuan)}/kg`
+      : entry.satuan === 'slop'
+        ? `${formatAngka(safeQty)} slop (${formatAngka(baseQty)} bks) @ ${formatRupiah(safeHargaBeliPerSatuan)}/slop`
+        : `${formatAngka(safeQty)} bks @ ${formatRupiah(safeHargaBeliPerSatuan)}/bks`;
+
+    if (isKg) {
+      totalGram += baseQty;
+    } else {
+      totalBungkus += baseQty;
+    }
+    totalModalBelanja += rowTotalCost;
+
+    if (entry.kind === 'new') {
+      const cleanNama = entry.nama.trim();
+      if (!cleanNama) {
+        throw new Error('Nama produk baru wajib diisi.');
+      }
+      if (cleanNama.length > BARANG_NAMA_MAX_LENGTH) {
+        throw new Error(`Nama produk "${cleanNama}" maksimal ${BARANG_NAMA_MAX_LENGTH} karakter.`);
+      }
+      if (entry.isTimbang && !isKg) {
+        throw new Error(`Produk timbangan "${cleanNama}" harus menggunakan satuan kg.`);
+      }
+      if (!entry.isTimbang && isKg) {
+        throw new Error(`Produk satuan "${cleanNama}" tidak dapat menggunakan satuan kg.`);
+      }
+      if (
+        !Number.isFinite(entry.hargaJual) ||
+        entry.hargaJual < 0 ||
+        entry.hargaJual > BARANG_HARGA_MAX
+      ) {
+        throw new Error(`Harga jual untuk "${cleanNama}" tidak valid.`);
+      }
+
+      const cleanEceran = entry.isTimbang
+        ? null
+        : entry.eceranConfig
+          ? normalizeEceranConfig({ ...entry.eceranConfig, sisaBatang: 0 })
+          : null;
+      const cleanTimbang = entry.isTimbang ? { unit: 'kg' as const } : null;
+      const encoded = encodeKeteranganWithTags(
+        '',
+        entry.tags ?? [],
+        BARANG_KETERANGAN_MAX_LENGTH,
+        null,
+        cleanEceran,
+        cleanTimbang
+      );
+      if (encoded.tooLong || encoded.worstCaseTooLong) {
+        throw new Error(`Tag atau konfigurasi "${cleanNama}" terlalu panjang.`);
+      }
+
+      const reasonPrefix = safeCatatan
+        ? `Produk baru & stok masuk (${safeCatatan})`
+        : 'Produk baru & stok masuk langsung';
+
+      newProducts.push({
+        newBarangId: generateRecordId(),
+        nama: cleanNama,
+        encodedKeterangan: encoded.value,
+        hargaModalPerBase,
+        hargaJual: Math.round(entry.hargaJual),
+        baseQty,
+        totalCost: rowTotalCost,
+        isTimbang: entry.isTimbang,
+        reasonText: `${reasonPrefix} · ${unitText}`.slice(0, WAC_ALASAN_MAX_LENGTH),
+      });
+    } else {
+      if (!entry.barangId) {
+        throw new Error('ID barang tidak valid.');
+      }
+      const existing = existingAggMap.get(entry.barangId);
+      if (existing) {
+        const nextQty = existing.baseQty + baseQty;
+        if (nextQty > BARANG_STOK_MAX) {
+          throw new Error(`Jumlah masuk untuk "${existing.namaFallback}" melebihi batas maksimum.`);
+        }
+        existing.baseQty = nextQty;
+        existing.totalCost += rowTotalCost;
+        existing.hasKg = existing.hasKg || isKg;
+        existing.hasNonKg = existing.hasNonKg || !isKg;
+        existing.summaryParts.push(unitText);
+      } else {
+        existingAggMap.set(entry.barangId, {
+          barangId: entry.barangId,
+          namaFallback: labelNama || 'Barang',
+          baseQty,
+          totalCost: rowTotalCost,
+          hasKg: isKg,
+          hasNonKg: !isKg,
+          summaryParts: [unitText],
+        });
+      }
+    }
+  }
+
+  const existingAggList = Array.from(existingAggMap.values());
+
+  try {
+    await runTransaction(db, async (transaction) => {
+      const barangRefs = existingAggList.map((agg) =>
+        doc(db, BARANG_COLLECTION, agg.barangId)
+      );
+      const barangSnaps = await Promise.all(
+        barangRefs.map((ref) => transaction.get(ref))
+      );
+
+      for (let i = 0; i < existingAggList.length; i += 1) {
+        const agg = existingAggList[i];
+        const barangSnap = barangSnaps[i];
+        if (!barangSnap.exists()) {
+          throw new Error(
+            `Barang "${agg.namaFallback}" tidak ditemukan di Data Barang.`
+          );
+        }
+
+        const liveData = barangSnap.data();
+        const liveStok = typeof liveData.stok === 'number' ? liveData.stok : 0;
+        const liveModal =
+          typeof liveData.hargaModal === 'number' ? liveData.hargaModal : 0;
+        const liveNama =
+          typeof liveData.nama === 'string' && liveData.nama
+            ? liveData.nama
+            : agg.namaFallback;
+        const decodedLive = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
+        const isTimbang = Boolean(decodedLive.timbangConfig);
+
+        if (isTimbang && (!agg.hasKg || agg.hasNonKg)) {
+          throw new Error(
+            `Produk timbangan "${liveNama}" harus menggunakan satuan kg pada pencatatan barang masuk.`
+          );
+        }
+        if (!isTimbang && agg.hasKg) {
+          throw new Error(
+            `Produk satuan "${liveNama}" tidak dapat menggunakan satuan kg pada pencatatan barang masuk.`
+          );
+        }
+
+        const nextStok = liveStok + agg.baseQty;
+        if (nextStok > BARANG_STOK_MAX) {
+          throw new Error(
+            `Stok "${liveNama}" melebihi batas maksimum penyimpanan.`
+          );
+        }
+
+        let hargaBeliBaru = 0;
+        let hppBaru = liveModal;
+        if (isTimbang) {
+          const effectiveOldKg = liveStok / TIMBANG_GRAM_PER_KG;
+          const incomingKg = agg.baseQty / TIMBANG_GRAM_PER_KG;
+          hargaBeliBaru = Math.round(agg.totalCost / incomingKg);
+          hppBaru = hitungWac({
+            stokLama: effectiveOldKg,
+            hppLama: liveModal,
+            qtyBaru: incomingKg,
+            hargaBeliBaru,
+          });
+        } else {
+          const effectiveOldStok = decodedLive.eceranConfig
+            ? liveStok +
+              decodedLive.eceranConfig.sisaBatang /
+                decodedLive.eceranConfig.isiPerBungkus
+            : liveStok;
+          hargaBeliBaru = Math.round(agg.totalCost / agg.baseQty);
+          hppBaru = hitungWac({
+            stokLama: effectiveOldStok,
+            hppLama: liveModal,
+            qtyBaru: agg.baseQty,
+            hargaBeliBaru,
+          });
+        }
+
+        transaction.update(barangRefs[i], {
+          stok: nextStok,
+          hargaModal: hppBaru,
+          updatedAt: serverTimestamp(),
+        });
+
+        const wacReasonPrefix = safeCatatan
+          ? `Barang masuk (${safeCatatan})`
+          : 'Barang masuk langsung';
+        const wacReason = `${wacReasonPrefix} · ${agg.summaryParts.join(', ')}`.slice(
+          0,
+          WAC_ALASAN_MAX_LENGTH
+        );
+
+        transaction.set(doc(db, JEJAK_WAC_COLLECTION, generateRecordId()), {
+          ownerId: uid,
+          barangId: barangSnap.id,
+          namaBarang: liveNama.slice(0, BARANG_NAMA_MAX_LENGTH),
+          sumber: 'belanja_masuk' as JejakWacSumber,
+          hppSebelumnya: liveModal,
+          hppBaru,
+          hargaBeliBaru,
+          stokSebelumnya: liveStok,
+          qtyMasuk: agg.baseQty,
+          stokSesudah: nextStok,
+          alasan: wacReason,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      for (const prod of newProducts) {
+        const barangRef = doc(db, BARANG_COLLECTION, prod.newBarangId);
+        transaction.set(barangRef, {
+          ownerId: uid,
+          nama: prod.nama,
+          hargaModal: prod.hargaModalPerBase,
+          hargaJual: prod.hargaJual,
+          stok: prod.baseQty,
+          keterangan: prod.encodedKeterangan,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        transaction.set(doc(db, JEJAK_WAC_COLLECTION, generateRecordId()), {
+          ownerId: uid,
+          barangId: prod.newBarangId,
+          namaBarang: prod.nama.slice(0, BARANG_NAMA_MAX_LENGTH),
+          sumber: 'stok_awal' as JejakWacSumber,
+          hppSebelumnya: 0,
+          hppBaru: prod.hargaModalPerBase,
+          hargaBeliBaru: prod.hargaModalPerBase,
+          stokSebelumnya: 0,
+          qtyMasuk: prod.baseQty,
+          stokSesudah: prod.baseQty,
+          alasan: prod.reasonText,
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+
+    return {
+      itemCount: existingAggList.length + newProducts.length,
+      existingCount: existingAggList.length,
+      createdCount: newProducts.length,
+      totalBungkus,
+      totalGram,
+      totalModalBelanja,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('tidak ditemukan') ||
+        error.message.includes('tidak valid') ||
+        error.message.includes('melebihi batas') ||
+        error.message.includes('harus menggunakan satuan kg') ||
+        error.message.includes('tidak dapat menggunakan satuan kg') ||
+        error.message.includes('terlalu'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, BARANG_COLLECTION);
   }
 }
 
