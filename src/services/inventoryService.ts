@@ -1499,6 +1499,7 @@ export async function recordSalesBatchInDb(
   totalGram: number;
   singleNama?: string;
   singleSatuanLabel?: string;
+  singleQtyDisplay?: string;
 }> {
   const itemMap = new Map(items.map((item) => [item.id, item]));
   const groupedEntries = new Map<
@@ -1591,6 +1592,7 @@ export async function recordSalesBatchInDb(
       let totalGram = 0;
       let singleNama: string | undefined;
       let singleSatuanLabel: string | undefined;
+      let singleQtyDisplay: string | undefined;
       let countJenis = 0;
 
       for (let i = 0; i < requestedList.length; i += 1) {
@@ -1771,6 +1773,21 @@ export async function recordSalesBatchInDb(
               createdAt: serverTimestamp(),
             });
           }
+
+          if (requestedList.length === 1 && entryList.length > 1) {
+            const sumBungkus = entryList
+              .filter((e) => e.satuan !== 'batang')
+              .reduce((sum, e) => sum + e.jumlah, 0);
+            const sumBatang = entryList
+              .filter((e) => e.satuan === 'batang')
+              .reduce((sum, e) => sum + e.jumlah, 0);
+            const parts: string[] = [];
+            if (sumBungkus > 0) parts.push(`${sumBungkus} bungkus`);
+            if (sumBatang > 0) parts.push(`${sumBatang} batang`);
+            if (parts.length > 0) {
+              singleQtyDisplay = parts.join(' + ');
+            }
+          }
         } else {
           if (entryList.some((e) => isWeightUnit(e.satuan))) {
             throw new Error(
@@ -1809,7 +1826,14 @@ export async function recordSalesBatchInDb(
         }
       }
 
-      return { countJenis, totalUnits, totalGram, singleNama, singleSatuanLabel };
+      return {
+        countJenis,
+        totalUnits,
+        totalGram,
+        singleNama,
+        singleSatuanLabel,
+        singleQtyDisplay,
+      };
     });
   } catch (error) {
     if (

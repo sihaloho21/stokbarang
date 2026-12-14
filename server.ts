@@ -666,7 +666,7 @@ async function startServer() {
         catalogListText,
         '',
         'Aturan:',
-        '1. Ekstrak semua barang terjual (bisa 1 atau lebih barang).',
+        '1. Ekstrak semua barang terjual (bisa 1 atau lebih barang). Jika untuk satu produk yang sama disebutkan dua satuan sekaligus (misalnya "2 bungkus dan 3 batang"), buat sebagai dua item terpisah sesuai masing-masing satuannya.',
         '2. Cocokkan nama barang secara fleksibel / fonetik Indonesia (contoh: "Sampurna mild 16" -> "Sampoerna Mild 16", "Indomi" -> "Indomie", "Ikan lele" -> "Lele Hidup").',
         '3. Isi "barangId" dengan "id" yang paling mendekati dari daftar barang. Jika benar-benar tidak ada yang mirip, isi "".',
         '4. Isi "namaTerdeteksi" dengan nama barang yang diucapkan admin.',

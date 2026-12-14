@@ -50,8 +50,20 @@ export interface SaleEntryPayload {
 }
 
 interface CartSelection {
+  barangId: string;
   qtyRaw: string;
   satuan: SaleSatuanType;
+}
+
+function getCartKey(
+  barangId: string,
+  satuan: SaleSatuanType,
+  isEceran: boolean
+): string {
+  if (isEceran) {
+    return `${barangId}::${satuan === 'batang' ? 'batang' : 'bungkus'}`;
+  }
+  return barangId;
 }
 
 interface KasirViewProps {
@@ -129,37 +141,49 @@ export function KasirView({
     setSelectedCartMap((prev) => {
       let changed = false;
       const next: Record<string, CartSelection> = {};
-      for (const [id, sel] of Object.entries(prev)) {
-        const item = validMap.get(id);
+      for (const [key, sel] of Object.entries(prev)) {
+        const barangId = sel.barangId || key;
+        const item = validMap.get(barangId);
         if (!item || getTotalBatang(item) <= 0) {
           changed = true;
           continue;
         }
         if (item.timbangConfig) {
-          if (!isWeightUnit(sel.satuan)) {
+          const expectedKey = item.id;
+          const nextSatuan: SaleSatuanType = isWeightUnit(sel.satuan) ? sel.satuan : 'kg';
+          if (key !== expectedKey || sel.satuan !== nextSatuan || sel.barangId !== item.id) {
             changed = true;
-            next[id] = { ...sel, satuan: 'kg' };
-            continue;
           }
-          next[id] = sel;
+          next[expectedKey] = { barangId: item.id, qtyRaw: sel.qtyRaw, satuan: nextSatuan };
           continue;
         }
-        if (item.eceranConfig && sel.satuan === 'bungkus' && item.stok <= 0) {
+        if (item.eceranConfig) {
+          let nextSatuan: SaleSatuanType =
+            sel.satuan === 'batang' || sel.satuan === 'bungkus'
+              ? sel.satuan
+              : item.stok <= 0
+                ? 'batang'
+                : 'bungkus';
+          if (nextSatuan === 'bungkus' && item.stok <= 0) {
+            nextSatuan = 'batang';
+            changed = true;
+          }
+          const expectedKey = getCartKey(item.id, nextSatuan, true);
+          if (key !== expectedKey || sel.satuan !== nextSatuan || sel.barangId !== item.id) {
+            changed = true;
+          }
+          if (!next[expectedKey]) {
+            next[expectedKey] = { barangId: item.id, qtyRaw: sel.qtyRaw, satuan: nextSatuan };
+          } else {
+            changed = true;
+          }
+          continue;
+        }
+        const expectedKey = item.id;
+        if (key !== expectedKey || sel.satuan !== 'bungkus' || sel.barangId !== item.id) {
           changed = true;
-          next[id] = { ...sel, satuan: 'batang' };
-          continue;
         }
-        if (item.eceranConfig && sel.satuan !== 'batang' && sel.satuan !== 'bungkus') {
-          changed = true;
-          next[id] = { ...sel, satuan: item.stok <= 0 ? 'batang' : 'bungkus' };
-          continue;
-        }
-        if (!item.eceranConfig && sel.satuan !== 'bungkus') {
-          changed = true;
-          next[id] = { ...sel, satuan: 'bungkus' };
-          continue;
-        }
-        next[id] = sel;
+        next[expectedKey] = { barangId: item.id, qtyRaw: sel.qtyRaw, satuan: 'bungkus' };
       }
       return changed ? next : prev;
     });
@@ -237,6 +261,7 @@ export function KasirView({
 
   const selectedEntries = useMemo(() => {
     const list: Array<{
+      cartKey: string;
       item: BarangItem;
       satuan: SaleSatuanType;
       maxQty: number;
@@ -248,8 +273,11 @@ export function KasirView({
       profit: number;
     }> = [];
 
-    for (const [barangId, sel] of Object.entries(selectedCartMap)) {
-      const item = itemMap.get(barangId);
+    const orderIndex = new Map<string, number>();
+    items.forEach((it, idx) => orderIndex.set(it.id, idx));
+
+    for (const [cartKey, sel] of Object.entries(selectedCartMap)) {
+      const item = itemMap.get(sel.barangId || cartKey);
       if (!item) continue;
       const isTimbang = Boolean(item.timbangConfig);
       const isEceran = Boolean(item.eceranConfig);
@@ -317,6 +345,7 @@ export function KasirView({
       });
 
       list.push({
+        cartKey,
         item,
         satuan,
         maxQty,
@@ -329,10 +358,19 @@ export function KasirView({
       });
     }
 
+    list.sort((a, b) => {
+      const idxA = orderIndex.get(a.item.id) ?? 0;
+      const idxB = orderIndex.get(b.item.id) ?? 0;
+      if (idxA !== idxB) return idxA - idxB;
+      if (a.satuan === b.satuan) return 0;
+      return a.satuan === 'bungkus' ? -1 : 1;
+    });
+
     return list;
-  }, [selectedCartMap, itemMap]);
+  }, [selectedCartMap, itemMap, items]);
 
   const totalsPreview = useMemo(() => {
+    const uniqueIds = new Set<string>();
     let totalUnit = 0;
     let totalBungkus = 0;
     let totalBatang = 0;
@@ -344,6 +382,7 @@ export function KasirView({
     let totalKeuntungan = 0;
 
     for (const entry of selectedEntries) {
+      uniqueIds.add(entry.item.id);
       if (entry.item.timbangConfig) {
         hasTimbang = true;
         if (entry.parsedQty !== null && entry.parsedQty > 0) {
@@ -383,7 +422,7 @@ export function KasirView({
     }
 
     return {
-      totalJenis: selectedEntries.length,
+      totalJenis: uniqueIds.size,
       totalUnit,
       totalGram,
       unitSummaryLabel,
@@ -402,12 +441,17 @@ export function KasirView({
     return sales;
   }, [sales, historyFilter]);
 
-  function clearErrorsForItem(barangId: string) {
+  function clearErrorsForBarang(barangId: string) {
     setSubmitError(null);
     setItemErrors((prev) => {
-      if (!prev[barangId]) return prev;
+      const keysToDelete = Object.keys(prev).filter(
+        (key) => key === barangId || key.startsWith(`${barangId}::`)
+      );
+      if (keysToDelete.length === 0) return prev;
       const next = { ...prev };
-      delete next[barangId];
+      for (const key of keysToDelete) {
+        delete next[key];
+      }
       return next;
     });
   }
@@ -422,7 +466,36 @@ export function KasirView({
     return satuan === 'batang' ? getTotalBatang(item) : item.stok;
   }
 
-  function handleSelectProduct(item: BarangItem) {
+  function getRemainingMaxQty(
+    item: BarangItem,
+    satuan: SaleSatuanType,
+    cartMap: Record<string, CartSelection>
+  ): number {
+    if (!item.eceranConfig || item.timbangConfig) {
+      return getItemMaxQty(item, satuan);
+    }
+    const isi = item.eceranConfig.isiPerBungkus;
+    const totalBatang = getTotalBatang(item);
+    const siblingSatuan: SaleSatuanType = satuan === 'batang' ? 'bungkus' : 'batang';
+    const siblingKey = getCartKey(item.id, siblingSatuan, true);
+    const siblingSel = cartMap[siblingKey];
+    const siblingParsed = siblingSel ? parseJumlah(siblingSel.qtyRaw) : 0;
+    const siblingQty =
+      siblingParsed !== null && Number.isInteger(siblingParsed) && siblingParsed > 0
+        ? siblingParsed
+        : 0;
+
+    if (satuan === 'batang') {
+      return Math.max(0, totalBatang - siblingQty * isi);
+    }
+    const remainingForBungkus = Math.max(0, totalBatang - siblingQty);
+    return Math.min(item.stok, Math.floor(remainingForBungkus / isi));
+  }
+
+  function handleSelectProduct(
+    item: BarangItem,
+    preferredSatuan?: 'batang' | 'bungkus'
+  ) {
     if (getTotalBatang(item) <= 0) return;
     if (item.timbangConfig) {
       const defaultQty =
@@ -431,17 +504,60 @@ export function KasirView({
           : String(Math.round((item.stok / TIMBANG_GRAM_PER_KG) * 1000) / 1000);
       setSelectedCartMap((prev) => {
         if (prev[item.id] !== undefined) return prev;
-        return { ...prev, [item.id]: { qtyRaw: defaultQty, satuan: 'kg' } };
+        return {
+          ...prev,
+          [item.id]: { barangId: item.id, qtyRaw: defaultQty, satuan: 'kg' },
+        };
       });
-      clearErrorsForItem(item.id);
+      clearErrorsForBarang(item.id);
       return;
     }
-    const defaultSatuan: SaleSatuanType = item.eceranConfig ? 'batang' : 'bungkus';
+    if (item.eceranConfig) {
+      const targetSatuan: SaleSatuanType =
+        preferredSatuan === 'bungkus' && item.stok > 0
+          ? 'bungkus'
+          : preferredSatuan === 'batang'
+            ? 'batang'
+            : item.stok <= 0
+              ? 'batang'
+              : 'batang';
+      if (targetSatuan === 'bungkus' && item.stok <= 0) return;
+      const cartKey = getCartKey(item.id, targetSatuan, true);
+      if (selectedCartMap[cartKey] !== undefined) return;
+      const remainingMax = getRemainingMaxQty(item, targetSatuan, selectedCartMap);
+      if (remainingMax < 1) {
+        const siblingKey = getCartKey(
+          item.id,
+          targetSatuan === 'batang' ? 'bungkus' : 'batang',
+          true
+        );
+        setItemErrors((prev) => ({
+          ...prev,
+          [siblingKey]:
+            targetSatuan === 'bungkus'
+              ? 'Sisa stok setelah eceran tidak cukup untuk menambah 1 bungkus utuh.'
+              : 'Seluruh stok sudah terpakai untuk bungkus utuh.',
+        }));
+        return;
+      }
+      setSelectedCartMap((prev) => {
+        if (prev[cartKey] !== undefined) return prev;
+        return {
+          ...prev,
+          [cartKey]: { barangId: item.id, qtyRaw: '1', satuan: targetSatuan },
+        };
+      });
+      clearErrorsForBarang(item.id);
+      return;
+    }
     setSelectedCartMap((prev) => {
       if (prev[item.id] !== undefined) return prev;
-      return { ...prev, [item.id]: { qtyRaw: '1', satuan: defaultSatuan } };
+      return {
+        ...prev,
+        [item.id]: { barangId: item.id, qtyRaw: '1', satuan: 'bungkus' },
+      };
     });
-    clearErrorsForItem(item.id);
+    clearErrorsForBarang(item.id);
   }
 
   function handleSelectWeightPreset(
@@ -452,88 +568,66 @@ export function KasirView({
     if (!item.timbangConfig || item.stok <= 0) return;
     setSelectedCartMap((prev) => ({
       ...prev,
-      [item.id]: { qtyRaw, satuan },
+      [item.id]: { barangId: item.id, qtyRaw, satuan },
     }));
-    clearErrorsForItem(item.id);
+    clearErrorsForBarang(item.id);
   }
 
-  function handleRemoveSelected(barangId: string) {
+  function handleRemoveSelected(cartKey: string) {
+    const targetBarangId = selectedCartMap[cartKey]?.barangId || cartKey.split('::')[0];
     setSelectedCartMap((prev) => {
-      if (prev[barangId] === undefined) return prev;
+      if (prev[cartKey] === undefined) return prev;
       const next = { ...prev };
-      delete next[barangId];
+      delete next[cartKey];
       return next;
     });
-    clearErrorsForItem(barangId);
+    clearErrorsForBarang(targetBarangId);
   }
 
-  function handleChangeSatuan(item: BarangItem, nextSatuan: SaleSatuanType) {
-    if (item.timbangConfig) {
-      if (!isWeightUnit(nextSatuan)) return;
-      setSelectedCartMap((prev) => {
-        const existing = prev[item.id];
-        if (!existing) return prev;
-        const oldUnit: WeightSaleUnitType = isWeightUnit(existing.satuan)
-          ? existing.satuan
-          : 'kg';
-        if (oldUnit === nextSatuan) return prev;
-        const parsed = parseBeratDesimal(existing.qtyRaw);
-        const maxForNext = getItemMaxQty(item, nextSatuan);
-        let nextQtyRaw = existing.qtyRaw;
-        if (parsed !== null && parsed > 0) {
-          const gram = toGramFromWeightUnit(parsed, oldUnit);
-          let converted =
-            nextSatuan === 'kg'
-              ? Math.round((gram / TIMBANG_GRAM_PER_KG) * 1000) / 1000
-              : nextSatuan === 'ons'
-                ? Math.round((gram / TIMBANG_GRAM_PER_ONS) * 100) / 100
-                : Math.round(gram);
-          if (converted > maxForNext) {
-            converted =
-              nextSatuan === 'gram'
-                ? Math.floor(maxForNext)
-                : Math.floor(maxForNext * 1000) / 1000;
-          }
-          if (converted > 0) {
-            nextQtyRaw = String(converted);
-          }
-        }
-        return {
-          ...prev,
-          [item.id]: {
-            qtyRaw: nextQtyRaw,
-            satuan: nextSatuan,
-          },
-        };
-      });
-      clearErrorsForItem(item.id);
-      return;
-    }
-
-    if (!item.eceranConfig) return;
-    if (nextSatuan === 'bungkus' && item.stok <= 0) return;
+  function handleChangeWeightSatuan(item: BarangItem, nextSatuan: WeightSaleUnitType) {
+    if (!item.timbangConfig) return;
     setSelectedCartMap((prev) => {
       const existing = prev[item.id];
       if (!existing) return prev;
-      const parsed = parseJumlah(existing.qtyRaw);
+      const oldUnit: WeightSaleUnitType = isWeightUnit(existing.satuan)
+        ? existing.satuan
+        : 'kg';
+      if (oldUnit === nextSatuan) return prev;
+      const parsed = parseBeratDesimal(existing.qtyRaw);
       const maxForNext = getItemMaxQty(item, nextSatuan);
       let nextQtyRaw = existing.qtyRaw;
-      if (parsed !== null && Number.isInteger(parsed) && parsed > maxForNext && maxForNext >= 1) {
-        nextQtyRaw = String(maxForNext);
+      if (parsed !== null && parsed > 0) {
+        const gram = toGramFromWeightUnit(parsed, oldUnit);
+        let converted =
+          nextSatuan === 'kg'
+            ? Math.round((gram / TIMBANG_GRAM_PER_KG) * 1000) / 1000
+            : nextSatuan === 'ons'
+              ? Math.round((gram / TIMBANG_GRAM_PER_ONS) * 100) / 100
+              : Math.round(gram);
+        if (converted > maxForNext) {
+          converted =
+            nextSatuan === 'gram'
+              ? Math.floor(maxForNext)
+              : Math.floor(maxForNext * 1000) / 1000;
+        }
+        if (converted > 0) {
+          nextQtyRaw = String(converted);
+        }
       }
       return {
         ...prev,
         [item.id]: {
+          barangId: item.id,
           qtyRaw: nextQtyRaw,
           satuan: nextSatuan,
         },
       };
     });
-    clearErrorsForItem(item.id);
+    clearErrorsForBarang(item.id);
   }
 
-  function handleStepQuantity(item: BarangItem, delta: number) {
-    const sel = selectedCartMap[item.id];
+  function handleStepQuantity(item: BarangItem, cartKey: string, delta: number) {
+    const sel = selectedCartMap[cartKey];
     if (item.timbangConfig) {
       const satuan: WeightSaleUnitType = isWeightUnit(sel?.satuan) ? sel.satuan : 'kg';
       const stepSize = satuan === 'kg' ? 0.5 : satuan === 'ons' ? 1 : 100;
@@ -548,7 +642,7 @@ export function KasirView({
           : Math.round(nextRaw * 1000) / 1000;
 
       if (nextNum <= 0) {
-        handleRemoveSelected(item.id);
+        handleRemoveSelected(cartKey);
         return;
       }
 
@@ -558,14 +652,14 @@ export function KasirView({
           : Math.min(nextNum, Math.floor(maxQty * 1000) / 1000);
       setSelectedCartMap((prev) => ({
         ...prev,
-        [item.id]: { qtyRaw: String(clamped), satuan },
+        [cartKey]: { barangId: item.id, qtyRaw: String(clamped), satuan },
       }));
-      clearErrorsForItem(item.id);
+      clearErrorsForBarang(item.id);
       return;
     }
 
     const satuan: SaleSatuanType = item.eceranConfig ? sel?.satuan ?? 'batang' : 'bungkus';
-    const maxQty = getItemMaxQty(item, satuan);
+    const maxQty = getRemainingMaxQty(item, satuan, selectedCartMap);
     const currentRaw = sel?.qtyRaw ?? '0';
     const currentParsed = parseJumlah(currentRaw);
     const currentNum =
@@ -575,36 +669,40 @@ export function KasirView({
     const nextNum = currentNum + delta;
 
     if (nextNum <= 0) {
-      handleRemoveSelected(item.id);
+      handleRemoveSelected(cartKey);
       return;
     }
 
-    const clamped = Math.min(nextNum, maxQty);
+    const clamped = Math.min(nextNum, Math.max(1, maxQty));
+    if (delta > 0 && currentNum >= maxQty) return;
     setSelectedCartMap((prev) => ({
       ...prev,
-      [item.id]: { qtyRaw: String(clamped), satuan },
+      [cartKey]: { barangId: item.id, qtyRaw: String(clamped), satuan },
     }));
-    clearErrorsForItem(item.id);
+    clearErrorsForBarang(item.id);
   }
 
-  function handleInputQuantity(barangId: string, value: string) {
+  function handleInputQuantity(cartKey: string, barangId: string, value: string) {
     setSelectedCartMap((prev) => {
-      const existing = prev[barangId];
+      const existing = prev[cartKey];
       const item = itemMap.get(barangId);
       const fallbackSatuan: SaleSatuanType = item?.timbangConfig
         ? 'kg'
         : item?.eceranConfig
-          ? 'batang'
+          ? cartKey.endsWith('::bungkus')
+            ? 'bungkus'
+            : 'batang'
           : 'bungkus';
       return {
         ...prev,
-        [barangId]: {
+        [cartKey]: {
+          barangId,
           qtyRaw: value,
           satuan: existing?.satuan ?? fallbackSatuan,
         },
       };
     });
-    clearErrorsForItem(barangId);
+    clearErrorsForBarang(barangId);
   }
 
   function handleClearSelection() {
@@ -618,6 +716,7 @@ export function KasirView({
     if (entries.length === 0) return;
 
     let appliedCount = 0;
+    const touchedBarangIds = new Set<string>();
     setSelectedCartMap((prev) => {
       const next = { ...prev };
       for (const entry of entries) {
@@ -632,7 +731,7 @@ export function KasirView({
             : 'kg';
           const incomingGram = toGramFromWeightUnit(entry.jumlah, incomingSatuan);
           if (incomingGram < 1) continue;
-          const existing = next[entry.barangId];
+          const existing = next[item.id];
           if (!existing) {
             const clampedGram = Math.min(incomingGram, item.stok);
             const displayQty =
@@ -642,8 +741,13 @@ export function KasirView({
                   ? Math.round((clampedGram / TIMBANG_GRAM_PER_ONS) * 100) / 100
                   : Math.round((clampedGram / TIMBANG_GRAM_PER_KG) * 1000) / 1000;
             if (displayQty > 0) {
-              next[entry.barangId] = { qtyRaw: String(displayQty), satuan: incomingSatuan };
+              next[item.id] = {
+                barangId: item.id,
+                qtyRaw: String(displayQty),
+                satuan: incomingSatuan,
+              };
               appliedCount += 1;
+              touchedBarangIds.add(item.id);
             }
           } else {
             const existingSatuan: WeightSaleUnitType = isWeightUnit(existing.satuan)
@@ -664,24 +768,44 @@ export function KasirView({
                   ? Math.round((mergedGram / TIMBANG_GRAM_PER_ONS) * 100) / 100
                   : Math.round((mergedGram / TIMBANG_GRAM_PER_KG) * 1000) / 1000;
             if (mergedQty > 0) {
-              next[entry.barangId] = { qtyRaw: String(mergedQty), satuan: targetUnit };
+              next[item.id] = {
+                barangId: item.id,
+                qtyRaw: String(mergedQty),
+                satuan: targetUnit,
+              };
               appliedCount += 1;
+              touchedBarangIds.add(item.id);
             }
           }
           continue;
         }
 
         const incomingSatuan: SaleSatuanType = item.eceranConfig
-          ? entry.satuan ?? (item.stok <= 0 ? 'batang' : 'bungkus')
+          ? entry.satuan === 'batang' || entry.satuan === 'bungkus'
+            ? entry.satuan === 'bungkus' && item.stok <= 0
+              ? 'batang'
+              : entry.satuan
+            : item.stok <= 0
+              ? 'batang'
+              : 'bungkus'
           : 'bungkus';
 
-        const existing = next[entry.barangId];
+        const cartKey = getCartKey(item.id, incomingSatuan, Boolean(item.eceranConfig));
+        const existing = next[cartKey];
+        const maxForSatuan = item.eceranConfig
+          ? getRemainingMaxQty(item, incomingSatuan, next)
+          : item.stok;
+
         if (!existing) {
-          const maxForSatuan = getItemMaxQty(item, incomingSatuan);
           const clamped = Math.min(entry.jumlah, maxForSatuan);
           if (clamped >= 1) {
-            next[entry.barangId] = { qtyRaw: String(clamped), satuan: incomingSatuan };
+            next[cartKey] = {
+              barangId: item.id,
+              qtyRaw: String(clamped),
+              satuan: incomingSatuan,
+            };
             appliedCount += 1;
+            touchedBarangIds.add(item.id);
           }
           continue;
         }
@@ -691,25 +815,15 @@ export function KasirView({
           existingParsed !== null && Number.isInteger(existingParsed) && existingParsed > 0
             ? existingParsed
             : 0;
-
-        if (!item.eceranConfig || existing.satuan === incomingSatuan) {
-          const maxForSatuan = getItemMaxQty(item, incomingSatuan);
-          const mergedQty = Math.min(existingQty + entry.jumlah, maxForSatuan);
-          if (mergedQty >= 1) {
-            next[entry.barangId] = { qtyRaw: String(mergedQty), satuan: incomingSatuan };
-            appliedCount += 1;
-          }
-        } else {
-          const isi = item.eceranConfig.isiPerBungkus;
-          const existingBatang =
-            existing.satuan === 'batang' ? existingQty : existingQty * isi;
-          const incomingBatang =
-            incomingSatuan === 'batang' ? entry.jumlah : entry.jumlah * isi;
-          const mergedBatang = Math.min(existingBatang + incomingBatang, totalBatang);
-          if (mergedBatang >= 1) {
-            next[entry.barangId] = { qtyRaw: String(mergedBatang), satuan: 'batang' };
-            appliedCount += 1;
-          }
+        const mergedQty = Math.min(existingQty + entry.jumlah, maxForSatuan);
+        if (mergedQty >= 1) {
+          next[cartKey] = {
+            barangId: item.id,
+            qtyRaw: String(mergedQty),
+            satuan: incomingSatuan,
+          };
+          appliedCount += 1;
+          touchedBarangIds.add(item.id);
         }
       }
       return next;
@@ -717,8 +831,12 @@ export function KasirView({
 
     setItemErrors((prev) => {
       const next = { ...prev };
-      for (const entry of entries) {
-        delete next[entry.barangId];
+      for (const id of touchedBarangIds) {
+        for (const key of Object.keys(next)) {
+          if (key === id || key.startsWith(`${id}::`)) {
+            delete next[key];
+          }
+        }
       }
       return next;
     });
@@ -726,7 +844,7 @@ export function KasirView({
 
     if (appliedCount > 0) {
       setVoiceAppliedNotice(
-        `${appliedCount} barang dari hasil suara dimasukkan ke kasir. Klik Catat Terjual untuk menyimpan.`
+        `${appliedCount} baris penjualan dari suara dimasukkan ke kasir. Klik Catat Terjual untuk menyimpan.`
       );
     }
   }
@@ -749,26 +867,36 @@ export function KasirView({
 
     const nextItemErrors: Record<string, string> = {};
     const validEntries: SaleEntryPayload[] = [];
+    const eceranTotalsByBarang = new Map<
+      string,
+      {
+        item: BarangItem;
+        bungkusKey?: string;
+        batangKey?: string;
+        bungkusQty: number;
+        batangQty: number;
+      }
+    >();
 
     for (const entry of selectedEntries) {
-      const { item, parsedQty, satuan, maxQty } = entry;
+      const { cartKey, item, parsedQty, satuan, maxQty } = entry;
       const totalBatang = getTotalBatang(item);
       if (totalBatang <= 0) {
-        nextItemErrors[item.id] = 'Stok barang ini sedang habis.';
+        nextItemErrors[cartKey] = 'Stok barang ini sedang habis.';
       } else if (item.timbangConfig) {
         const weightUnit: WeightSaleUnitType = isWeightUnit(satuan) ? satuan : 'kg';
         if (parsedQty === null) {
-          nextItemErrors[item.id] = 'Berat timbangan wajib diisi.';
+          nextItemErrors[cartKey] = 'Berat timbangan wajib diisi.';
         } else if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
-          nextItemErrors[item.id] = 'Berat timbangan harus lebih dari 0.';
+          nextItemErrors[cartKey] = 'Berat timbangan harus lebih dari 0.';
         } else if (weightUnit === 'gram' && !Number.isInteger(parsedQty)) {
-          nextItemErrors[item.id] = 'Jumlah gram harus bilangan bulat.';
+          nextItemErrors[cartKey] = 'Jumlah gram harus bilangan bulat.';
         } else {
           const neededGram = toGramFromWeightUnit(parsedQty, weightUnit);
           if (neededGram < 1) {
-            nextItemErrors[item.id] = 'Berat minimal 1 gram.';
+            nextItemErrors[cartKey] = 'Berat minimal 1 gram.';
           } else if (neededGram > item.stok) {
-            nextItemErrors[item.id] = `Melebihi stok tersedia (${formatBeratGram(item.stok)}).`;
+            nextItemErrors[cartKey] = `Melebihi stok tersedia (${formatBeratGram(item.stok)}).`;
           } else {
             validEntries.push({
               barangId: item.id,
@@ -778,26 +906,55 @@ export function KasirView({
           }
         }
       } else if (item.eceranConfig && satuan === 'bungkus' && item.stok <= 0) {
-        nextItemErrors[item.id] = 'Stok bungkus utuh habis, pilih satuan Batang.';
+        nextItemErrors[cartKey] = 'Stok bungkus utuh habis, pilih satuan Batang.';
       } else if (parsedQty === null) {
-        nextItemErrors[item.id] = 'Jumlah wajib diisi.';
+        nextItemErrors[cartKey] = 'Jumlah wajib diisi.';
       } else if (!Number.isFinite(parsedQty) || !Number.isInteger(parsedQty)) {
-        nextItemErrors[item.id] = 'Jumlah harus berupa bilangan bulat.';
+        nextItemErrors[cartKey] = 'Jumlah harus berupa bilangan bulat.';
       } else if (parsedQty <= 0) {
-        nextItemErrors[item.id] = 'Jumlah minimal 1.';
+        nextItemErrors[cartKey] = 'Jumlah minimal 1.';
       } else if (parsedQty > maxQty) {
         const unitName = item.eceranConfig
           ? satuan === 'batang'
             ? 'batang'
             : 'bungkus'
           : 'unit';
-        nextItemErrors[item.id] = `Melebihi stok tersedia (${formatAngka(maxQty)} ${unitName}).`;
+        nextItemErrors[cartKey] = `Melebihi stok tersedia (${formatAngka(maxQty)} ${unitName}).`;
       } else {
+        if (item.eceranConfig) {
+          const agg = eceranTotalsByBarang.get(item.id) ?? {
+            item,
+            bungkusQty: 0,
+            batangQty: 0,
+          };
+          if (satuan === 'batang') {
+            agg.batangKey = cartKey;
+            agg.batangQty += parsedQty;
+          } else {
+            agg.bungkusKey = cartKey;
+            agg.bungkusQty += parsedQty;
+          }
+          eceranTotalsByBarang.set(item.id, agg);
+        }
         validEntries.push({
           barangId: item.id,
           jumlah: parsedQty,
           ...(item.eceranConfig ? { satuan } : {}),
         });
+      }
+    }
+
+    // Validasi gabungan stok saat bungkus dan batang dipilih bersamaan pada produk yang sama
+    for (const agg of eceranTotalsByBarang.values()) {
+      const cfg = agg.item.eceranConfig;
+      if (!cfg) continue;
+      const totalBatangAvailable = getTotalBatang(agg.item);
+      const totalBatangNeeded =
+        agg.bungkusQty * cfg.isiPerBungkus + agg.batangQty;
+      if (totalBatangNeeded > totalBatangAvailable) {
+        const msg = `Gabungan ${formatAngka(agg.bungkusQty)} bks + ${formatAngka(agg.batangQty)} btg (${formatAngka(totalBatangNeeded)} btg) melebihi stok (${formatStokRokokDisplay(agg.item)}).`;
+        if (agg.bungkusKey) nextItemErrors[agg.bungkusKey] = msg;
+        if (agg.batangKey) nextItemErrors[agg.batangKey] = msg;
       }
     }
 
@@ -1156,19 +1313,401 @@ export function KasirView({
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   {filteredProducts.map((item) => {
-                    const sel = selectedCartMap[item.id];
-                    const isSelected = sel !== undefined;
                     const timbangCfg = item.timbangConfig ?? null;
                     const cfg = timbangCfg ? null : item.eceranConfig ?? null;
+                    const selisihUnit = hitungSelisihHarga(item.hargaJual, item.hargaModal);
+                    const stockStatus = getBarangLowStockStatus(item, lowStockThreshold);
+                    const outOfStock = stockStatus === 'habis';
+                    const isLowStock = stockStatus === 'menipis';
+
+                    if (cfg) {
+                      const batangKey = getCartKey(item.id, 'batang', true);
+                      const bungkusKey = getCartKey(item.id, 'bungkus', true);
+                      const batangSel = selectedCartMap[batangKey];
+                      const bungkusSel = selectedCartMap[bungkusKey];
+                      const isSelected = Boolean(batangSel || bungkusSel);
+                      const batangErr = itemErrors[batangKey];
+                      const bungkusErr = itemErrors[bungkusKey];
+                      const hasAnyErr = Boolean(batangErr || bungkusErr);
+
+                      const parseNumericInt = (raw?: string): number => {
+                        if (raw === undefined) return 0;
+                        const p = parseJumlah(raw);
+                        return p !== null && Number.isInteger(p) && p >= 0 ? p : 0;
+                      };
+
+                      const batangQtyNum = batangSel ? parseNumericInt(batangSel.qtyRaw) : 0;
+                      const bungkusQtyNum = bungkusSel ? parseNumericInt(bungkusSel.qtyRaw) : 0;
+
+                      const batangMax = getRemainingMaxQty(item, 'batang', selectedCartMap);
+                      const bungkusMax = getRemainingMaxQty(item, 'bungkus', selectedCartMap);
+
+                      const batangCalc =
+                        batangSel && batangQtyNum > 0
+                          ? hitungPenjualanItem({
+                              hargaModal: item.hargaModal,
+                              hargaJual: item.hargaJual,
+                              qty: batangQtyNum,
+                              satuan: 'batang',
+                              eceranConfig: cfg,
+                            })
+                          : null;
+
+                      const bungkusCalc =
+                        bungkusSel && bungkusQtyNum > 0
+                          ? hitungPenjualanItem({
+                              hargaModal: item.hargaModal,
+                              hargaJual: item.hargaJual,
+                              qty: bungkusQtyNum,
+                              satuan: 'bungkus',
+                              eceranConfig: cfg,
+                            })
+                          : null;
+
+                      let batangLiveNote = '';
+                      if (batangCalc) {
+                        const parts: string[] = [];
+                        if (batangCalc.fullBungkusCount > 0) {
+                          parts.push(
+                            `${formatAngka(batangCalc.fullBungkusCount)} bks (harga bungkus)`
+                          );
+                        }
+                        if (batangCalc.paketCount > 0 && cfg.paketQty) {
+                          parts.push(
+                            `${formatAngka(batangCalc.paketCount * cfg.paketQty)} btg paket`
+                          );
+                        }
+                        if (batangCalc.batangEceranCount > 0) {
+                          parts.push(`${formatAngka(batangCalc.batangEceranCount)} btg`);
+                        }
+                        batangLiveNote = `${parts.join(' + ')} = ${formatRupiah(batangCalc.totalPenjualan)}`;
+                      }
+
+                      const bungkusLiveNote = bungkusCalc
+                        ? `${formatAngka(bungkusQtyNum)} bks (${formatAngka(bungkusCalc.qtyBatang)} btg) = ${formatRupiah(bungkusCalc.totalPenjualan)}`
+                        : '';
+
+                      const combinedTotal =
+                        (batangCalc?.totalPenjualan ?? 0) + (bungkusCalc?.totalPenjualan ?? 0);
+
+                      return (
+                        <div
+                          key={item.id}
+                          className={`flex flex-col justify-between rounded-lg border p-3.5 transition-colors ${
+                            outOfStock
+                              ? 'border-slate-200 bg-slate-50/80 opacity-75'
+                              : hasAnyErr
+                                ? 'border-red-400 bg-red-50/30'
+                                : isSelected
+                                  ? 'border-emerald-600 bg-emerald-50/35'
+                                  : isLowStock
+                                    ? 'border-amber-200 bg-amber-50/25 hover:border-amber-300'
+                                    : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className="text-sm font-semibold leading-snug text-slate-900">
+                                {item.nama}
+                              </h3>
+                            </div>
+
+                            {item.tags.length > 0 && (
+                              <p className="mt-1 text-[11px] text-slate-500">
+                                {item.tags.join(' · ')}
+                              </p>
+                            )}
+
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                              <span className="font-mono font-medium text-slate-800 tabular-nums">
+                                {formatRupiah(item.hargaJual)}/bks
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                Stok:{' '}
+                                <span
+                                  className={`font-mono font-semibold tabular-nums ${
+                                    outOfStock
+                                      ? 'text-red-600'
+                                      : isLowStock
+                                        ? 'text-amber-700'
+                                        : 'text-slate-700 font-medium'
+                                  }`}
+                                >
+                                  {outOfStock ? 'Habis' : formatStokRokokDisplay(item)}
+                                </span>
+                              </span>
+                              {isLowStock && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span>
+                                      Sisa sedikit
+                                      {item.batasAlert !== null
+                                        ? ` (≤ ${formatAngka(item.batasAlert)} bks)`
+                                        : ''}
+                                    </span>
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                              Ecer: {formatEceranRateSummary(cfg)}
+                            </p>
+                          </div>
+
+                          <div className="mt-3 border-t border-slate-100 pt-2.5">
+                            {outOfStock ? (
+                              <span className="inline-flex min-h-[36px] w-full items-center justify-center rounded-lg border border-slate-200 bg-slate-100 px-3 text-xs font-medium text-slate-500">
+                                Stok Habis
+                              </span>
+                            ) : !isSelected ? (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectProduct(item, 'batang')}
+                                  disabled={isSubmitting}
+                                  className="inline-flex min-h-[36px] items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-emerald-600 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                                >
+                                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Batang</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectProduct(item, 'bungkus')}
+                                  disabled={isSubmitting || item.stok <= 0}
+                                  title={
+                                    item.stok <= 0
+                                      ? 'Stok bungkus utuh habis'
+                                      : 'Pilih penjualan per bungkus'
+                                  }
+                                  className="inline-flex min-h-[36px] items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-emerald-600 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                                >
+                                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Bungkus</span>
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="space-y-2">
+                                {bungkusSel && (
+                                  <div className="space-y-1 rounded-md border border-emerald-200/80 bg-white/90 p-2">
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="font-semibold text-slate-800">
+                                        Bungkus
+                                      </span>
+                                      <span className="font-mono text-slate-500 tabular-nums">
+                                        Maks {formatAngka(bungkusMax)} bks
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStepQuantity(item, bungkusKey, -1)}
+                                        disabled={isSubmitting}
+                                        aria-label={`Kurangi bungkus ${item.nama}`}
+                                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                                      >
+                                        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        disabled={isSubmitting}
+                                        value={bungkusSel.qtyRaw}
+                                        onChange={(e) =>
+                                          handleInputQuantity(bungkusKey, item.id, e.target.value)
+                                        }
+                                        placeholder="1"
+                                        aria-label={`Jumlah bungkus terjual ${item.nama}`}
+                                        aria-invalid={Boolean(bungkusErr)}
+                                        className={`h-9 min-w-0 flex-1 rounded-lg border bg-white px-2 text-center font-mono text-sm font-medium text-slate-900 tabular-nums focus:ring-2 focus:outline-none disabled:opacity-60 ${
+                                          bungkusErr
+                                            ? 'border-red-500 focus:border-red-600 focus:ring-red-500/15'
+                                            : 'border-slate-200 focus:border-emerald-600 focus:ring-emerald-600/15'
+                                        }`}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStepQuantity(item, bungkusKey, 1)}
+                                        disabled={isSubmitting || bungkusQtyNum >= bungkusMax}
+                                        aria-label={`Tambah bungkus ${item.nama}`}
+                                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                                      >
+                                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveSelected(bungkusKey)}
+                                        disabled={isSubmitting}
+                                        aria-label={`Hapus bungkus ${item.nama} dari pilihan`}
+                                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-red-600 transition-colors hover:border-red-200 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-red-600"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                    </div>
+                                    {bungkusLiveNote && (
+                                      <p className="font-mono text-[11px] font-medium text-emerald-800 tabular-nums">
+                                        {bungkusLiveNote}
+                                      </p>
+                                    )}
+                                    {bungkusErr && (
+                                      <p
+                                        role="alert"
+                                        className="flex items-start gap-1 text-xs font-medium text-red-600"
+                                      >
+                                        <AlertCircle
+                                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                        <span>{bungkusErr}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+
+                                {batangSel && (
+                                  <div className="space-y-1 rounded-md border border-emerald-200/80 bg-white/90 p-2">
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="font-semibold text-slate-800">
+                                        Ecer (Batang)
+                                      </span>
+                                      <span className="font-mono text-slate-500 tabular-nums">
+                                        Maks {formatAngka(batangMax)} btg
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStepQuantity(item, batangKey, -1)}
+                                        disabled={isSubmitting}
+                                        aria-label={`Kurangi batang ${item.nama}`}
+                                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                                      >
+                                        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        disabled={isSubmitting}
+                                        value={batangSel.qtyRaw}
+                                        onChange={(e) =>
+                                          handleInputQuantity(batangKey, item.id, e.target.value)
+                                        }
+                                        placeholder="1"
+                                        aria-label={`Jumlah batang terjual ${item.nama}`}
+                                        aria-invalid={Boolean(batangErr)}
+                                        className={`h-9 min-w-0 flex-1 rounded-lg border bg-white px-2 text-center font-mono text-sm font-medium text-slate-900 tabular-nums focus:ring-2 focus:outline-none disabled:opacity-60 ${
+                                          batangErr
+                                            ? 'border-red-500 focus:border-red-600 focus:ring-red-500/15'
+                                            : 'border-slate-200 focus:border-emerald-600 focus:ring-emerald-600/15'
+                                        }`}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStepQuantity(item, batangKey, 1)}
+                                        disabled={isSubmitting || batangQtyNum >= batangMax}
+                                        aria-label={`Tambah batang ${item.nama}`}
+                                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                                      >
+                                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveSelected(batangKey)}
+                                        disabled={isSubmitting}
+                                        aria-label={`Hapus batang ${item.nama} dari pilihan`}
+                                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-red-600 transition-colors hover:border-red-200 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-red-600"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                    </div>
+                                    {batangLiveNote && (
+                                      <p className="font-mono text-[11px] font-medium text-emerald-800 tabular-nums">
+                                        {batangLiveNote}
+                                      </p>
+                                    )}
+                                    {batangErr && !bungkusErr && (
+                                      <p
+                                        role="alert"
+                                        className="flex items-start gap-1 text-xs font-medium text-red-600"
+                                      >
+                                        <AlertCircle
+                                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                        <span>{batangErr}</span>
+                                      </p>
+                                    )}
+                                    {batangErr && bungkusErr && batangErr !== bungkusErr && (
+                                      <p
+                                        role="alert"
+                                        className="flex items-start gap-1 text-xs font-medium text-red-600"
+                                      >
+                                        <AlertCircle
+                                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                        <span>{batangErr}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+
+                                {!bungkusSel && item.stok > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectProduct(item, 'bungkus')}
+                                    disabled={isSubmitting || bungkusMax < 1}
+                                    title={
+                                      bungkusMax < 1
+                                        ? 'Sisa stok setelah eceran tidak cukup untuk 1 bungkus utuh'
+                                        : 'Tambah penjualan per bungkus sekaligus'
+                                    }
+                                    className="inline-flex min-h-[32px] w-full items-center justify-center gap-1 rounded-lg border border-dashed border-emerald-500/80 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Tambah Bungkus</span>
+                                  </button>
+                                )}
+
+                                {!batangSel && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectProduct(item, 'batang')}
+                                    disabled={isSubmitting || batangMax < 1}
+                                    title={
+                                      batangMax < 1
+                                        ? 'Seluruh stok sudah terpakai untuk bungkus utuh'
+                                        : 'Tambah penjualan ecer batang sekaligus'
+                                    }
+                                    className="inline-flex min-h-[32px] w-full items-center justify-center gap-1 rounded-lg border border-dashed border-emerald-500/80 bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Tambah Batang (Ecer)</span>
+                                  </button>
+                                )}
+
+                                {bungkusSel && batangSel && combinedTotal > 0 && (
+                                  <p className="font-mono text-[11px] font-semibold text-emerald-800 tabular-nums">
+                                    Total item ini: {formatRupiah(combinedTotal)}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const sel = selectedCartMap[item.id];
+                    const isSelected = sel !== undefined;
                     const activeSatuan: SaleSatuanType = timbangCfg
                       ? isWeightUnit(sel?.satuan)
                         ? sel.satuan
                         : 'kg'
-                      : cfg
-                        ? sel?.satuan === 'batang' || sel?.satuan === 'bungkus'
-                          ? sel.satuan
-                          : 'batang'
-                        : 'bungkus';
+                      : 'bungkus';
                     const rawQty = sel?.qtyRaw ?? '';
                     const parsedQty = isSelected
                       ? timbangCfg
@@ -1184,47 +1723,22 @@ export function KasirView({
                         : 0;
                     const maxQty = getItemMaxQty(item, activeSatuan);
                     const errMsg = itemErrors[item.id];
-                    const selisihUnit = hitungSelisihHarga(item.hargaJual, item.hargaModal);
-                    const stockStatus = getBarangLowStockStatus(item, lowStockThreshold);
-                    const outOfStock = stockStatus === 'habis';
-                    const isLowStock = stockStatus === 'menipis';
 
                     const liveCalc =
-                      isSelected && (cfg || timbangCfg) && numericQty > 0
+                      isSelected && timbangCfg && numericQty > 0
                         ? hitungPenjualanItem({
                             hargaModal: item.hargaModal,
                             hargaJual: item.hargaJual,
                             qty: numericQty,
                             satuan: activeSatuan,
-                            eceranConfig: cfg,
                             timbangConfig: timbangCfg,
                           })
                         : null;
 
-                    let liveCalcNote = '';
-                    if (liveCalc && timbangCfg) {
-                      liveCalcNote = `${formatBeratGram(liveCalc.qtyBatang)} × ${formatRupiah(item.hargaJual)}/kg = ${formatRupiah(liveCalc.totalPenjualan)}`;
-                    } else if (liveCalc && cfg) {
-                      if (activeSatuan === 'batang') {
-                        const parts: string[] = [];
-                        if (liveCalc.fullBungkusCount > 0) {
-                          parts.push(
-                            `${formatAngka(liveCalc.fullBungkusCount)} bks (harga bungkus)`
-                          );
-                        }
-                        if (liveCalc.paketCount > 0 && cfg.paketQty) {
-                          parts.push(
-                            `${formatAngka(liveCalc.paketCount * cfg.paketQty)} btg paket`
-                          );
-                        }
-                        if (liveCalc.batangEceranCount > 0) {
-                          parts.push(`${formatAngka(liveCalc.batangEceranCount)} btg`);
-                        }
-                        liveCalcNote = `${parts.join(' + ')} = ${formatRupiah(liveCalc.totalPenjualan)}`;
-                      } else {
-                        liveCalcNote = `${formatAngka(numericQty)} bks (${formatAngka(liveCalc.qtyBatang)} btg) = ${formatRupiah(liveCalc.totalPenjualan)}`;
-                      }
-                    }
+                    const liveCalcNote =
+                      liveCalc && timbangCfg
+                        ? `${formatBeratGram(liveCalc.qtyBatang)} × ${formatRupiah(item.hargaJual)}/kg = ${formatRupiah(liveCalc.totalPenjualan)}`
+                        : '';
 
                     return (
                       <div
@@ -1257,7 +1771,7 @@ export function KasirView({
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                             <span className="font-mono font-medium text-slate-800 tabular-nums">
                               {formatRupiah(item.hargaJual)}
-                              {timbangCfg ? '/kg' : cfg ? '/bks' : ''}
+                              {timbangCfg ? '/kg' : ''}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span>
@@ -1285,7 +1799,7 @@ export function KasirView({
                                       ? ` (≤ ${
                                           timbangCfg
                                             ? formatBeratGram(item.batasAlert)
-                                            : `${formatAngka(item.batasAlert)}${cfg ? ' bks' : ''}`
+                                            : formatAngka(item.batasAlert)
                                         })`
                                       : ''}
                                   </span>
@@ -1308,10 +1822,6 @@ export function KasirView({
                               >
                                 {formatRupiah(selisihUnit)}
                               </span>
-                            </p>
-                          ) : cfg ? (
-                            <p className="mt-1 text-[11px] font-medium text-emerald-700">
-                              Ecer: {formatEceranRateSummary(cfg)}
                             </p>
                           ) : (
                             <p className="mt-1 text-xs text-slate-500">
@@ -1366,7 +1876,7 @@ export function KasirView({
                                         key={opt.value}
                                         type="button"
                                         disabled={isSubmitting}
-                                        onClick={() => handleChangeSatuan(item, opt.value)}
+                                        onClick={() => handleChangeWeightSatuan(item, opt.value)}
                                         aria-pressed={activeSatuan === opt.value}
                                         className={`min-h-[34px] rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
                                           activeSatuan === opt.value
@@ -1411,49 +1921,10 @@ export function KasirView({
                                   </div>
                                 </>
                               )}
-                              {cfg && (
-                                <div
-                                  role="group"
-                                  aria-label={`Pilih satuan jual ${item.nama}`}
-                                  className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5"
-                                >
-                                  <button
-                                    type="button"
-                                    disabled={isSubmitting}
-                                    onClick={() => handleChangeSatuan(item, 'batang')}
-                                    aria-pressed={activeSatuan === 'batang'}
-                                    className={`min-h-[34px] rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
-                                      activeSatuan === 'batang'
-                                        ? 'bg-white text-emerald-800 shadow-sm'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                    }`}
-                                  >
-                                    Batang
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isSubmitting || item.stok <= 0}
-                                    onClick={() => handleChangeSatuan(item, 'bungkus')}
-                                    aria-pressed={activeSatuan === 'bungkus'}
-                                    title={
-                                      item.stok <= 0
-                                        ? 'Stok bungkus utuh habis (hanya tersisa batang terbuka)'
-                                        : 'Jual per bungkus'
-                                    }
-                                    className={`min-h-[34px] rounded-md px-2 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                                      activeSatuan === 'bungkus'
-                                        ? 'bg-white text-emerald-800 shadow-sm'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                    }`}
-                                  >
-                                    Bungkus
-                                  </button>
-                                </div>
-                              )}
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => handleStepQuantity(item, -1)}
+                                  onClick={() => handleStepQuantity(item, item.id, -1)}
                                   disabled={isSubmitting}
                                   aria-label={`Kurangi jumlah ${item.nama}`}
                                   className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600"
@@ -1470,7 +1941,7 @@ export function KasirView({
                                   disabled={isSubmitting}
                                   value={rawQty}
                                   onChange={(e) =>
-                                    handleInputQuantity(item.id, e.target.value)
+                                    handleInputQuantity(item.id, item.id, e.target.value)
                                   }
                                   placeholder={
                                     timbangCfg
@@ -1489,7 +1960,7 @@ export function KasirView({
                                 />
                                 <button
                                   type="button"
-                                  onClick={() => handleStepQuantity(item, 1)}
+                                  onClick={() => handleStepQuantity(item, item.id, 1)}
                                   disabled={isSubmitting || numericQty >= maxQty}
                                   aria-label={`Tambah jumlah ${item.nama}`}
                                   className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-600"
@@ -1561,12 +2032,17 @@ export function KasirView({
                   <ul className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
                     {selectedEntries.map((entry) => (
                       <li
-                        key={entry.item.id}
+                        key={entry.cartKey}
                         className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
                       >
                         <div className="min-w-0">
                           <p className="truncate font-medium text-slate-900">
                             {entry.item.nama}
+                            {entry.item.eceranConfig
+                              ? entry.satuan === 'batang'
+                                ? ' · Ecer (Batang)'
+                                : ' · Bungkus'
+                              : ''}
                           </p>
                           <p className="mt-0.5 font-mono text-slate-500 tabular-nums">
                             {entry.item.timbangConfig
@@ -1600,6 +2076,7 @@ export function KasirView({
                 ) : (
                   <div className="rounded-lg border border-dashed border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-500">
                     Klik tombol <span className="font-semibold text-emerald-700">Pilih</span>{' '}
+                    (atau <span className="font-semibold text-emerald-700">Batang / Bungkus</span>)
                     pada produk di grid sebelah kiri untuk memasukkannya ke pencatatan.
                   </div>
                 )}
@@ -1682,7 +2159,7 @@ export function KasirView({
                   {isSubmitting
                     ? 'Menyimpan...'
                     : selectedEntries.length > 1
-                      ? `Catat ${selectedEntries.length} Barang Terjual`
+                      ? `Catat ${selectedEntries.length} Item Terjual`
                       : 'Catat Terjual'}
                 </button>
               </div>

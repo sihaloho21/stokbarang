@@ -546,9 +546,10 @@ export default function App() {
 
       if (result.countJenis === 1 && result.singleNama) {
         const qtyDisplay =
-          result.totalGram > 0
+          result.singleQtyDisplay ??
+          (result.totalGram > 0
             ? result.singleSatuanLabel ?? formatBeratGram(result.totalGram)
-            : `${result.totalUnits} ${result.singleSatuanLabel ?? 'unit'}`;
+            : `${result.totalUnits} ${result.singleSatuanLabel ?? 'unit'}`);
         setFeedback({
           type: 'success',
           message: `Penjualan ${result.singleNama} (${qtyDisplay}) dicatat.`,
