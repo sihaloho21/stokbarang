@@ -34,6 +34,10 @@ import {
   SYSTEM_CONFIG_DOC_PREFIX,
   SaleSatuanType,
   SatuanBelanja,
+  StokOpnameCakupanMode,
+  StokOpnameHeader,
+  StokOpnameItem,
+  StokOpnameItemPreview,
   SusutJenis,
   SusutStokItem,
   TIMBANG_GRAM_PER_KG,
@@ -46,6 +50,7 @@ import {
   formatBeratGram,
   getTotalBatang,
   hitungPenjualanItem,
+  hitungPreviewOpnameItem,
   hitungWac,
   isWeightUnit,
   toGramFromWeightUnit,
@@ -87,6 +92,8 @@ const DRAFT_BELANJA_COLLECTION = 'draftBelanja';
 const DRAFT_BELANJA_ITEMS_SUBCOLLECTION = 'items';
 const JEJAK_WAC_COLLECTION = 'jejakWac';
 const SUSUT_STOK_COLLECTION = 'susutStok';
+const STOK_OPNAME_COLLECTION = 'stokOpname';
+const STOK_OPNAME_ITEMS_SUBCOLLECTION = 'items';
 
 const LEGACY_LOCAL_BARANG_KEY = 'stok_barang_toko_v1';
 const LEGACY_LOCAL_SALES_KEY = 'penjualan_barang_toko_v1';
@@ -97,6 +104,9 @@ export const PENJUALAN_CATATAN_MAX_LENGTH = 300;
 export const DRAFT_CATATAN_MAX_LENGTH = 200;
 export const WAC_ALASAN_MAX_LENGTH = 300;
 export const SUSUT_ALASAN_MAX_LENGTH = 300;
+export const OPNAME_CAKUPAN_LABEL_MAX_LENGTH = 120;
+export const OPNAME_CATATAN_MAX_LENGTH = 300;
+export const OPNAME_MAX_ITEMS = 500;
 export const BARANG_HARGA_MAX = 100_000_000_000;
 export const BARANG_STOK_MAX = 100_000_000;
 export const DRAFT_QTY_MAX = 1_000_000;
@@ -2690,6 +2700,447 @@ export async function deleteSusutStokInDb(susutId: string): Promise<void> {
       throw error;
     }
     handleFirestoreError(error, OperationType.DELETE, `${SUSUT_STOK_COLLECTION}/${susutId}`);
+  }
+}
+
+export function subscribeStokOpname(
+  uid: string,
+  onData: (logs: StokOpnameHeader[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, STOK_OPNAME_COLLECTION),
+    where('ownerId', '==', uid),
+    limit(50)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped: Array<StokOpnameHeader & { _createdMs: number }> = snapshot.docs.map(
+        (docSnap) => {
+          const data = docSnap.data();
+          const createdAtIso = timestampToIso(data.createdAt);
+          const rawMode = data.cakupanMode;
+          const cakupanMode: StokOpnameCakupanMode =
+            rawMode === 'tag' || rawMode === 'pilihan' ? rawMode : 'semua';
+
+          return {
+            id: docSnap.id,
+            cakupanMode,
+            cakupanLabel:
+              typeof data.cakupanLabel === 'string' && data.cakupanLabel.trim()
+                ? data.cakupanLabel
+                : 'Semua Barang',
+            catatan: typeof data.catatan === 'string' ? data.catatan : '',
+            totalProdukDicek:
+              typeof data.totalProdukDicek === 'number' ? data.totalProdukDicek : 0,
+            totalCocok: typeof data.totalCocok === 'number' ? data.totalCocok : 0,
+            totalSelisihLebih:
+              typeof data.totalSelisihLebih === 'number' ? data.totalSelisihLebih : 0,
+            totalSelisihKurang:
+              typeof data.totalSelisihKurang === 'number' ? data.totalSelisihKurang : 0,
+            totalNilaiSelisih:
+              typeof data.totalNilaiSelisih === 'number' ? data.totalNilaiSelisih : 0,
+            tanggal: typeof data.tanggal === 'string' ? data.tanggal : createdAtIso,
+            createdAtIso,
+            _createdMs: timestampToMillis(data.createdAt),
+          };
+        }
+      );
+
+      mapped.sort(
+        (a, b) => b.tanggal.localeCompare(a.tanggal) || b._createdMs - a._createdMs
+      );
+      onData(mapped.map(({ _createdMs: _unused, ...item }) => item));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, STOK_OPNAME_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function fetchStokOpnameItems(
+  uid: string,
+  opnameId: string
+): Promise<StokOpnameItem[]> {
+  try {
+    const q = query(
+      collection(db, STOK_OPNAME_COLLECTION, opnameId, STOK_OPNAME_ITEMS_SUBCOLLECTION),
+      where('ownerId', '==', uid),
+      limit(OPNAME_MAX_ITEMS)
+    );
+    const snapshot = await getDocs(q);
+
+    const mapped: StokOpnameItem[] = snapshot.docs.map((docSnap) => {
+      const data = docSnap.data();
+      const rawJenis = data.jenisSatuan;
+      const jenisSatuan: StokOpnameItem['jenisSatuan'] =
+        rawJenis === 'eceran' || rawJenis === 'timbang' ? rawJenis : 'unit';
+      const rawStatus = data.status;
+      const status: StokOpnameItem['status'] =
+        rawStatus === 'lebih' || rawStatus === 'kurang' ? rawStatus : 'cocok';
+
+      return {
+        id: docSnap.id,
+        opnameId: typeof data.opnameId === 'string' ? data.opnameId : opnameId,
+        barangId: typeof data.barangId === 'string' ? data.barangId : '',
+        namaBarang: typeof data.namaBarang === 'string' ? data.namaBarang : '',
+        jenisSatuan,
+        hargaModal: typeof data.hargaModal === 'number' ? data.hargaModal : 0,
+        isiPerBungkus: typeof data.isiPerBungkus === 'number' ? data.isiPerBungkus : 0,
+        stokSistem: typeof data.stokSistem === 'number' ? data.stokSistem : 0,
+        sisaBatangSistem:
+          typeof data.sisaBatangSistem === 'number' ? data.sisaBatangSistem : 0,
+        stokFisik: typeof data.stokFisik === 'number' ? data.stokFisik : 0,
+        sisaBatangFisik:
+          typeof data.sisaBatangFisik === 'number' ? data.sisaBatangFisik : 0,
+        selisihSatuanDasar:
+          typeof data.selisihSatuanDasar === 'number' ? data.selisihSatuanDasar : 0,
+        nilaiSelisihModal:
+          typeof data.nilaiSelisihModal === 'number' ? data.nilaiSelisihModal : 0,
+        status,
+        createdAtIso: timestampToIso(data.createdAt),
+      };
+    });
+
+    const statusWeight: Record<StokOpnameItem['status'], number> = {
+      kurang: 0,
+      lebih: 1,
+      cocok: 2,
+    };
+
+    mapped.sort(
+      (a, b) =>
+        statusWeight[a.status] - statusWeight[b.status] ||
+        a.namaBarang.localeCompare(b.namaBarang, 'id-ID')
+    );
+
+    return mapped;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.LIST,
+      `${STOK_OPNAME_COLLECTION}/${opnameId}/${STOK_OPNAME_ITEMS_SUBCOLLECTION}`
+    );
+  }
+}
+
+export async function createStokOpnameInDb(
+  uid: string,
+  payload: {
+    cakupanMode: StokOpnameCakupanMode;
+    cakupanLabel: string;
+    catatan: string;
+    tanggal: string;
+    entries: Array<{
+      barangId: string;
+      stokFisik: number;
+      sisaBatangFisik?: number;
+    }>;
+  }
+): Promise<{
+  opnameId: string;
+  totalProdukDicek: number;
+  totalCocok: number;
+  totalSelisihLebih: number;
+  totalSelisihKurang: number;
+  totalNilaiSelisih: number;
+  updatedCount: number;
+}> {
+  if (
+    payload.cakupanMode !== 'semua' &&
+    payload.cakupanMode !== 'tag' &&
+    payload.cakupanMode !== 'pilihan'
+  ) {
+    throw new Error('Cakupan pengecekan stok tidak valid.');
+  }
+
+  const safeCakupanLabel =
+    payload.cakupanLabel.trim().slice(0, OPNAME_CAKUPAN_LABEL_MAX_LENGTH) ||
+    'Semua Barang';
+  const safeCatatan = payload.catatan.trim().slice(0, OPNAME_CATATAN_MAX_LENGTH);
+  const safeTanggal = payload.tanggal.trim().slice(0, 40);
+  if (safeTanggal.length < 10) {
+    throw new Error('Tanggal pengecekan stok tidak valid.');
+  }
+
+  const dedupMap = new Map<
+    string,
+    { barangId: string; stokFisik: number; sisaBatangFisik: number }
+  >();
+  for (const entry of payload.entries) {
+    if (!entry.barangId) continue;
+    if (
+      !Number.isFinite(entry.stokFisik) ||
+      !Number.isInteger(entry.stokFisik) ||
+      entry.stokFisik < 0 ||
+      entry.stokFisik > BARANG_STOK_MAX
+    ) {
+      throw new Error('Jumlah stok fisik tidak valid atau melebihi batas maksimum.');
+    }
+    const rawSisa = entry.sisaBatangFisik ?? 0;
+    if (!Number.isFinite(rawSisa) || !Number.isInteger(rawSisa) || rawSisa < 0 || rawSisa > 1000) {
+      throw new Error('Jumlah sisa batang fisik tidak valid.');
+    }
+    dedupMap.set(entry.barangId, {
+      barangId: entry.barangId,
+      stokFisik: entry.stokFisik,
+      sisaBatangFisik: rawSisa,
+    });
+  }
+
+  const cleanEntries = Array.from(dedupMap.values());
+  if (cleanEntries.length === 0) {
+    throw new Error('Isi stok fisik minimal untuk 1 produk sebelum menyimpan opname.');
+  }
+  if (cleanEntries.length > OPNAME_MAX_ITEMS) {
+    throw new Error(`Maksimal ${OPNAME_MAX_ITEMS} produk dalam satu sesi pengecekan stok.`);
+  }
+
+  const opnameId = generateRecordId();
+  const opnameRef = doc(db, STOK_OPNAME_COLLECTION, opnameId);
+
+  try {
+    const txResult = await runTransaction(db, async (transaction) => {
+      const snaps = await Promise.all(
+        cleanEntries.map((entry) =>
+          transaction.get(doc(db, BARANG_COLLECTION, entry.barangId))
+        )
+      );
+
+      const previews: Array<{
+        itemId: string;
+        preview: StokOpnameItemPreview;
+        updatePayload: Record<string, unknown> | null;
+      }> = [];
+
+      let totalCocok = 0;
+      let totalSelisihLebih = 0;
+      let totalSelisihKurang = 0;
+      let totalNilaiSelisih = 0;
+      let updatedCount = 0;
+
+      for (let i = 0; i < cleanEntries.length; i += 1) {
+        const entry = cleanEntries[i];
+        const snap = snaps[i];
+        if (!snap.exists()) {
+          throw new Error('Salah satu barang tidak ditemukan atau sudah dihapus.');
+        }
+
+        const liveData = snap.data();
+        const liveNama = typeof liveData.nama === 'string' ? liveData.nama : '';
+        const liveHargaModal =
+          typeof liveData.hargaModal === 'number' ? liveData.hargaModal : 0;
+        const liveHargaJual =
+          typeof liveData.hargaJual === 'number' ? liveData.hargaJual : 0;
+        const liveStok = typeof liveData.stok === 'number' ? liveData.stok : 0;
+        const decodedLive = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
+
+        const liveItem = {
+          id: snap.id,
+          nama: liveNama,
+          hargaModal: liveHargaModal,
+          hargaJual: liveHargaJual,
+          stok: liveStok,
+          keterangan: decodedLive.keterangan,
+          tags: decodedLive.tags,
+          batasAlert: decodedLive.batasAlert,
+          eceranConfig: decodedLive.eceranConfig,
+          timbangConfig: decodedLive.timbangConfig,
+          createdAtIso: '',
+          updatedAtIso: '',
+        };
+
+        const preview = hitungPreviewOpnameItem(
+          liveItem,
+          entry.stokFisik,
+          entry.sisaBatangFisik
+        );
+
+        if (preview.stokFisik > BARANG_STOK_MAX) {
+          throw new Error(`Stok fisik "${liveNama}" melebihi batas maksimum.`);
+        }
+
+        if (preview.status === 'cocok') totalCocok += 1;
+        else if (preview.status === 'lebih') totalSelisihLebih += 1;
+        else totalSelisihKurang += 1;
+        totalNilaiSelisih += preview.nilaiSelisihModal;
+
+        let updatePayload: Record<string, unknown> | null = null;
+        const stokChanged = preview.stokFisik !== liveStok;
+        const sisaBatangChanged =
+          preview.jenisSatuan === 'eceran' &&
+          decodedLive.eceranConfig !== null &&
+          preview.sisaBatangFisik !== decodedLive.eceranConfig.sisaBatang;
+
+        if (stokChanged || sisaBatangChanged) {
+          updatedCount += 1;
+          if (sisaBatangChanged && decodedLive.eceranConfig) {
+            const nextEceran = {
+              ...decodedLive.eceranConfig,
+              sisaBatang: preview.sisaBatangFisik,
+            };
+            const encodedKet = encodeKeteranganWithTags(
+              decodedLive.keterangan,
+              decodedLive.tags,
+              BARANG_KETERANGAN_MAX_LENGTH,
+              decodedLive.batasAlert,
+              nextEceran,
+              null
+            );
+            if (encodedKet.tooLong) {
+              throw new Error(
+                `Catatan/metadata barang "${liveNama}" terlalu panjang untuk menyimpan sisa batang.`
+              );
+            }
+            updatePayload = {
+              stok: preview.stokFisik,
+              keterangan: encodedKet.value,
+              updatedAt: serverTimestamp(),
+            };
+          } else {
+            updatePayload = {
+              stok: preview.stokFisik,
+              updatedAt: serverTimestamp(),
+            };
+          }
+        }
+
+        previews.push({
+          itemId: generateRecordId(),
+          preview,
+          updatePayload,
+        });
+      }
+
+      const totalProdukDicek = previews.length;
+
+      for (const row of previews) {
+        if (row.updatePayload) {
+          transaction.update(
+            doc(db, BARANG_COLLECTION, row.preview.barangId),
+            row.updatePayload
+          );
+        }
+      }
+
+      transaction.set(opnameRef, {
+        ownerId: uid,
+        cakupanMode: payload.cakupanMode,
+        cakupanLabel: safeCakupanLabel,
+        catatan: safeCatatan,
+        totalProdukDicek,
+        totalCocok,
+        totalSelisihLebih,
+        totalSelisihKurang,
+        totalNilaiSelisih,
+        tanggal: safeTanggal,
+        createdAt: serverTimestamp(),
+      });
+
+      const shouldWriteItemsInline = updatedCount + 1 + previews.length <= 450;
+      if (shouldWriteItemsInline) {
+        for (const row of previews) {
+          const itemRef = doc(
+            db,
+            STOK_OPNAME_COLLECTION,
+            opnameId,
+            STOK_OPNAME_ITEMS_SUBCOLLECTION,
+            row.itemId
+          );
+          transaction.set(itemRef, {
+            ownerId: uid,
+            opnameId,
+            barangId: row.preview.barangId,
+            namaBarang: row.preview.namaBarang.slice(0, BARANG_NAMA_MAX_LENGTH),
+            jenisSatuan: row.preview.jenisSatuan,
+            hargaModal: row.preview.hargaModal,
+            isiPerBungkus: row.preview.isiPerBungkus,
+            stokSistem: row.preview.stokSistem,
+            sisaBatangSistem: row.preview.sisaBatangSistem,
+            stokFisik: row.preview.stokFisik,
+            sisaBatangFisik: row.preview.sisaBatangFisik,
+            selisihSatuanDasar: row.preview.selisihSatuanDasar,
+            nilaiSelisihModal: row.preview.nilaiSelisihModal,
+            status: row.preview.status,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      return {
+        opnameId,
+        totalProdukDicek,
+        totalCocok,
+        totalSelisihLebih,
+        totalSelisihKurang,
+        totalNilaiSelisih,
+        updatedCount,
+        pendingItems: shouldWriteItemsInline ? [] : previews,
+      };
+    });
+
+    if (txResult.pendingItems.length > 0) {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < txResult.pendingItems.length; i += CHUNK_SIZE) {
+        const chunk = txResult.pendingItems.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const row of chunk) {
+          const itemRef = doc(
+            db,
+            STOK_OPNAME_COLLECTION,
+            opnameId,
+            STOK_OPNAME_ITEMS_SUBCOLLECTION,
+            row.itemId
+          );
+          batch.set(itemRef, {
+            ownerId: uid,
+            opnameId,
+            barangId: row.preview.barangId,
+            namaBarang: row.preview.namaBarang.slice(0, BARANG_NAMA_MAX_LENGTH),
+            jenisSatuan: row.preview.jenisSatuan,
+            hargaModal: row.preview.hargaModal,
+            isiPerBungkus: row.preview.isiPerBungkus,
+            stokSistem: row.preview.stokSistem,
+            sisaBatangSistem: row.preview.sisaBatangSistem,
+            stokFisik: row.preview.stokFisik,
+            sisaBatangFisik: row.preview.sisaBatangFisik,
+            selisihSatuanDasar: row.preview.selisihSatuanDasar,
+            nilaiSelisihModal: row.preview.nilaiSelisihModal,
+            status: row.preview.status,
+            createdAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    }
+
+    return {
+      opnameId: txResult.opnameId,
+      totalProdukDicek: txResult.totalProdukDicek,
+      totalCocok: txResult.totalCocok,
+      totalSelisihLebih: txResult.totalSelisihLebih,
+      totalSelisihKurang: txResult.totalSelisihKurang,
+      totalNilaiSelisih: txResult.totalNilaiSelisih,
+      updatedCount: txResult.updatedCount,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('tidak ditemukan') ||
+        error.message.includes('tidak valid') ||
+        error.message.includes('melebihi batas') ||
+        error.message.includes('terlalu panjang') ||
+        error.message.includes('minimal untuk 1 produk'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `${STOK_OPNAME_COLLECTION}/${opnameId}`);
   }
 }
 

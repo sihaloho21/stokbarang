@@ -328,6 +328,135 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidStokOpname(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'cakupanMode',
+        'cakupanLabel',
+        'catatan',
+        'totalProdukDicek',
+        'totalCocok',
+        'totalSelisihLebih',
+        'totalSelisihKurang',
+        'totalNilaiSelisih',
+        'tanggal',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'cakupanMode',
+        'cakupanLabel',
+        'catatan',
+        'totalProdukDicek',
+        'totalCocok',
+        'totalSelisihLebih',
+        'totalSelisihKurang',
+        'totalNilaiSelisih',
+        'tanggal',
+        'createdAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.cakupanMode in ['semua', 'tag', 'pilihan'] &&
+      data.cakupanLabel is string &&
+      data.cakupanLabel.size() >= 1 &&
+      data.cakupanLabel.size() <= 120 &&
+      data.catatan is string &&
+      data.catatan.size() <= 300 &&
+      data.totalProdukDicek is int &&
+      data.totalProdukDicek >= 1 &&
+      data.totalProdukDicek <= 500 &&
+      data.totalCocok is int &&
+      data.totalCocok >= 0 &&
+      data.totalCocok <= 500 &&
+      data.totalSelisihLebih is int &&
+      data.totalSelisihLebih >= 0 &&
+      data.totalSelisihLebih <= 500 &&
+      data.totalSelisihKurang is int &&
+      data.totalSelisihKurang >= 0 &&
+      data.totalSelisihKurang <= 500 &&
+      data.totalCocok + data.totalSelisihLebih + data.totalSelisihKurang == data.totalProdukDicek &&
+      (data.totalNilaiSelisih is int || data.totalNilaiSelisih is float) &&
+      data.totalNilaiSelisih >= -10000000000000 &&
+      data.totalNilaiSelisih <= 10000000000000 &&
+      data.tanggal is string &&
+      data.tanggal.size() >= 10 &&
+      data.tanggal.size() <= 40 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidStokOpnameItem(data, opnameId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'opnameId',
+        'barangId',
+        'namaBarang',
+        'jenisSatuan',
+        'hargaModal',
+        'isiPerBungkus',
+        'stokSistem',
+        'sisaBatangSistem',
+        'stokFisik',
+        'sisaBatangFisik',
+        'selisihSatuanDasar',
+        'nilaiSelisihModal',
+        'status',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'opnameId',
+        'barangId',
+        'namaBarang',
+        'jenisSatuan',
+        'hargaModal',
+        'isiPerBungkus',
+        'stokSistem',
+        'sisaBatangSistem',
+        'stokFisik',
+        'sisaBatangFisik',
+        'selisihSatuanDasar',
+        'nilaiSelisihModal',
+        'status',
+        'createdAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.opnameId) &&
+      data.opnameId == opnameId &&
+      isValidId(data.barangId) &&
+      data.namaBarang is string &&
+      data.namaBarang.size() >= 1 &&
+      data.namaBarang.size() <= 120 &&
+      data.jenisSatuan in ['unit', 'eceran', 'timbang'] &&
+      (data.hargaModal is int || data.hargaModal is float) &&
+      data.hargaModal >= 0 &&
+      data.hargaModal <= 100000000000 &&
+      data.isiPerBungkus is int &&
+      data.isiPerBungkus >= 0 &&
+      data.isiPerBungkus <= 1000 &&
+      data.stokSistem is int &&
+      data.stokSistem >= 0 &&
+      data.stokSistem <= 100000000 &&
+      data.sisaBatangSistem is int &&
+      data.sisaBatangSistem >= 0 &&
+      data.sisaBatangSistem <= 1000 &&
+      data.stokFisik is int &&
+      data.stokFisik >= 0 &&
+      data.stokFisik <= 100000000 &&
+      data.sisaBatangFisik is int &&
+      data.sisaBatangFisik >= 0 &&
+      data.sisaBatangFisik <= 1000 &&
+      data.selisihSatuanDasar is int &&
+      data.selisihSatuanDasar >= -100000000 &&
+      data.selisihSatuanDasar <= 100000000 &&
+      (data.nilaiSelisihModal is int || data.nilaiSelisihModal is float) &&
+      data.nilaiSelisihModal >= -10000000000000 &&
+      data.nilaiSelisihModal <= 10000000000000 &&
+      data.status in ['cocok', 'lebih', 'kurang'] &&
+      data.createdAt is timestamp;
+    }
+
     match /barang/{barangId} {
       allow get: if isSignedIn() && isEmailVerified() && isValidId(barangId) && existing().ownerId == request.auth.uid;
       allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
@@ -482,6 +611,46 @@ service cloud.firestore {
         get(/databases/$(database)/documents/barang/$(incoming().barangId)).data.ownerId == request.auth.uid;
       allow update: if false;
       allow delete: if isSignedIn() && isEmailVerified() && isValidId(susutId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /stokOpname/{opnameId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(opnameId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(opnameId) &&
+        isValidStokOpname(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+
+      match /items/{itemId} {
+        allow get: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(opnameId) &&
+          isValidId(itemId) &&
+          existing().ownerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/stokOpname/$(opnameId)) &&
+          get(/databases/$(database)/documents/stokOpname/$(opnameId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(opnameId) &&
+          existing().ownerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/stokOpname/$(opnameId)) &&
+          get(/databases/$(database)/documents/stokOpname/$(opnameId)).data.ownerId == request.auth.uid;
+        allow create: if isSignedIn() &&
+          isEmailVerified() &&
+          isValidId(opnameId) &&
+          isValidId(itemId) &&
+          isValidStokOpnameItem(incoming(), opnameId) &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/stokOpname/$(opnameId)) &&
+          getAfter(/databases/$(database)/documents/stokOpname/$(opnameId)).data.ownerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/barang/$(incoming().barangId)) &&
+          get(/databases/$(database)/documents/barang/$(incoming().barangId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if false;
+      }
     }
   }
 }

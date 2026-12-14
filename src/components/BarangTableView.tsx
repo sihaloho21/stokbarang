@@ -5,6 +5,7 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardList,
   Copy,
   History,
@@ -22,8 +23,11 @@ import {
 } from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BARANG_COPY_RANGE_OPTIONS,
+  BarangCopyRangeDays,
   BarangItem,
   CreateDraftBelanjaItemPayload,
+  CreateStokOpnamePayload,
   CreateSusutStokInput,
   DraftBelanja,
   DraftBelanjaItem,
@@ -32,12 +36,15 @@ import {
   MAX_TIMBANG_ALERT_GRAM,
   MIN_LOW_STOCK_THRESHOLD,
   MIN_PRODUCT_ALERT_THRESHOLD,
+  PenjualanItem,
+  StokOpnameHeader,
   SusutStokItem,
   TIMBANG_GRAM_PER_KG,
   formatAngka,
   formatBeratGram,
   formatEceranRateSummary,
   formatRupiah,
+  formatSelectedBarangCopyText,
   formatStokRokokDisplay,
   formatTanggalJam,
   getBarangLowStockStatus,
@@ -46,16 +53,19 @@ import {
   getTotalBatang,
   hitungPeringatanStok,
   hitungSelisihHarga,
+  hitungTerjualProdukPerRentang,
   parseBeratDesimal,
 } from '../types/inventory';
 import { BelanjaGrosirModal } from './BelanjaGrosirModal';
 import { DraftBelanjaModal } from './DraftBelanjaModal';
 import { JejakWacModal } from './JejakWacModal';
+import { StokOpnameModal } from './StokOpnameModal';
 import { SusutIkanModal } from './SusutIkanModal';
 
 interface BarangTableViewProps {
   uid: string;
   items: BarangItem[];
+  sales?: PenjualanItem[];
   drafts: DraftBelanja[];
   wacLogs: JejakWacItem[];
   susutLogs?: SusutStokItem[];
@@ -93,6 +103,8 @@ interface BarangTableViewProps {
   onDeleteDraftBelanja: (draftId: string) => Promise<boolean>;
   onCreateSusut?: (input: CreateSusutStokInput) => Promise<void>;
   onDeleteSusut?: (susutId: string) => Promise<void>;
+  opnameLogs?: StokOpnameHeader[];
+  onCreateStokOpname?: (payload: CreateStokOpnamePayload) => Promise<string | null>;
 }
 
 const UNTAGGED_FILTER = '__untagged__';
@@ -126,6 +138,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 export function BarangTableView({
   uid,
   items,
+  sales = [],
   drafts,
   wacLogs,
   susutLogs = [],
@@ -149,6 +162,8 @@ export function BarangTableView({
   onDeleteDraftBelanja,
   onCreateSusut,
   onDeleteSusut,
+  opnameLogs = [],
+  onCreateStokOpname,
 }: BarangTableViewProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState<string>('');
@@ -156,6 +171,9 @@ export function BarangTableView({
   const [isJejakWacOpen, setIsJejakWacOpen] = useState(false);
   const [isSusutModalOpen, setIsSusutModalOpen] = useState(false);
   const [susutInitialBarangId, setSusutInitialBarangId] = useState<string | null>(null);
+  const [isOpnameModalOpen, setIsOpnameModalOpen] = useState(false);
+  const [opnameInitialSelectedIds, setOpnameInitialSelectedIds] = useState<string[]>([]);
+  const [opnameInitialTab, setOpnameInitialTab] = useState<'sesi' | 'riwayat'>('sesi');
   const [draftTab, setDraftTab] = useState<'draft' | 'selesai'>('draft');
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [isEditingThreshold, setIsEditingThreshold] = useState(false);
@@ -166,6 +184,10 @@ export function BarangTableView({
   const [itemAlertError, setItemAlertError] = useState<string | null>(null);
   const [savingItemAlertId, setSavingItemAlertId] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [copyIncludeNama, setCopyIncludeNama] = useState(true);
+  const [copyIncludeSisaStok, setCopyIncludeSisaStok] = useState(true);
+  const [copyIncludeTerjual, setCopyIncludeTerjual] = useState(false);
+  const [copyRangeDays, setCopyRangeDays] = useState<BarangCopyRangeDays>(7);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   const hasTimbangItems = useMemo(
@@ -181,7 +203,7 @@ export function BarangTableView({
 
   useEffect(() => {
     setCopyStatus('idle');
-  }, [selectedIds]);
+  }, [selectedIds, copyIncludeNama, copyIncludeSisaStok, copyIncludeTerjual, copyRangeDays]);
 
   useEffect(() => {
     if (copyStatus === 'idle') return;
@@ -471,11 +493,54 @@ export function BarangTableView({
     setIsBelanjaModalOpen(true);
   }
 
+  const terjualByBarangId = useMemo(
+    () =>
+      hitungTerjualProdukPerRentang({
+        items,
+        sales,
+        rangeDays: copyRangeDays,
+      }),
+    [items, sales, copyRangeDays]
+  );
+
+  const hasAnyCopyFieldSelected =
+    copyIncludeNama || copyIncludeSisaStok || copyIncludeTerjual;
+
+  const copyPreviewLine = useMemo(() => {
+    if (selectedItems.length === 0 || !hasAnyCopyFieldSelected) return '';
+    return formatSelectedBarangCopyText({
+      selectedItems: [selectedItems[0]],
+      terjualMap: terjualByBarangId,
+      options: {
+        includeNama: copyIncludeNama,
+        includeSisaStok: copyIncludeSisaStok,
+        includeTerjual: copyIncludeTerjual,
+        rangeDays: copyRangeDays,
+      },
+    });
+  }, [
+    selectedItems,
+    hasAnyCopyFieldSelected,
+    terjualByBarangId,
+    copyIncludeNama,
+    copyIncludeSisaStok,
+    copyIncludeTerjual,
+    copyRangeDays,
+  ]);
+
   async function handleCopySelectedNamaStok() {
-    if (selectedItems.length === 0) return;
-    const text = selectedItems
-      .map((item) => `${item.nama} | Sisa Stok: ${formatStokRokokDisplay(item)}`)
-      .join('\n');
+    if (selectedItems.length === 0 || !hasAnyCopyFieldSelected) return;
+    const text = formatSelectedBarangCopyText({
+      selectedItems,
+      terjualMap: terjualByBarangId,
+      options: {
+        includeNama: copyIncludeNama,
+        includeSisaStok: copyIncludeSisaStok,
+        includeTerjual: copyIncludeTerjual,
+        rangeDays: copyRangeDays,
+      },
+    });
+    if (!text) return;
     const ok = await copyTextToClipboard(text);
     setCopyStatus(ok ? 'copied' : 'error');
   }
@@ -812,6 +877,24 @@ export function BarangTableView({
           </div>
 
           <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+            {onCreateStokOpname && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpnameInitialSelectedIds([]);
+                  setOpnameInitialTab('sesi');
+                  setIsOpnameModalOpen(true);
+                }}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  Cek Stok (Opname)
+                  {opnameLogs.length > 0 ? ` (${formatAngka(opnameLogs.length)})` : ''}
+                </span>
+              </button>
+            )}
+
             {hasTimbangItems && onCreateSusut && (
               <button
                 type="button"
@@ -978,25 +1061,96 @@ export function BarangTableView({
 
         {items.length > 0 && (
           <div
-            className={`flex flex-col gap-2.5 border-b border-slate-200 px-5 py-3 sm:flex-row sm:items-center sm:justify-between ${
+            className={`flex flex-col gap-3 border-b border-slate-200 px-5 py-3 lg:flex-row lg:items-center lg:justify-between ${
               selectedItems.length > 0
-                ? 'sticky top-0 z-20 border-emerald-200 bg-emerald-50/95 shadow-sm backdrop-blur-xs'
+                ? 'md:sticky md:top-0 z-20 border-emerald-200 bg-emerald-50/95 shadow-sm backdrop-blur-xs'
                 : 'bg-slate-50/50'
             }`}
           >
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-2">
               <p className="text-xs text-slate-600">
                 {selectedItems.length > 0 ? (
                   <>
                     <span className="font-mono font-semibold text-emerald-700 tabular-nums">
                       {formatAngka(selectedItems.length)}
                     </span>{' '}
-                    barang dipilih untuk disalin nama &amp; sisa stok atau disusun ke daftar belanja.
+                    barang dipilih — centang data yang ingin disalin atau teruskan ke Cek Stok / Daftar Belanja.
                   </>
                 ) : (
-                  'Centang satu atau lebih barang pada tabel untuk menyalin nama & sisa stok atau menyusun daftar belanja.'
+                  'Centang satu atau lebih barang pada tabel untuk menyalin nama, sisa stok, dan jumlah terjual atau menyusun daftar belanja.'
                 )}
               </p>
+
+              {selectedItems.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                    <span className="font-medium text-slate-700">Isi Salinan:</span>
+                    <label className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 text-slate-800 select-none">
+                      <input
+                        type="checkbox"
+                        checked={copyIncludeNama}
+                        onChange={(e) => setCopyIncludeNama(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 accent-emerald-600 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                      />
+                      <span>Nama Barang</span>
+                    </label>
+                    <label className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 text-slate-800 select-none">
+                      <input
+                        type="checkbox"
+                        checked={copyIncludeSisaStok}
+                        onChange={(e) => setCopyIncludeSisaStok(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 accent-emerald-600 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                      />
+                      <span>Sisa Stok</span>
+                    </label>
+                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                      <label className="inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 text-slate-800 select-none">
+                        <input
+                          type="checkbox"
+                          checked={copyIncludeTerjual}
+                          onChange={(e) => setCopyIncludeTerjual(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 accent-emerald-600 focus-visible:outline-2 focus-visible:outline-emerald-600"
+                        />
+                        <span>Terjual</span>
+                      </label>
+                      <select
+                        aria-label="Rentang waktu jumlah barang terjual"
+                        value={copyRangeDays}
+                        onChange={(e) => {
+                          const next = Number(e.target.value) as BarangCopyRangeDays;
+                          setCopyRangeDays(next);
+                          setCopyIncludeTerjual(true);
+                        }}
+                        className={`min-h-[32px] rounded-md border px-2 py-1 text-xs font-medium transition-colors focus:border-emerald-600 focus:outline-none ${
+                          copyIncludeTerjual
+                            ? 'border-emerald-300 bg-white text-emerald-900'
+                            : 'border-slate-200 bg-white/80 text-slate-600'
+                        }`}
+                      >
+                        {BARANG_COPY_RANGE_OPTIONS.map((opt) => (
+                          <option key={opt.days} value={opt.days}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {hasAnyCopyFieldSelected ? (
+                    copyPreviewLine && (
+                      <p className="truncate text-[11px] text-slate-600">
+                        <span className="font-medium text-slate-500">Contoh: </span>
+                        <span className="font-mono text-slate-800">{copyPreviewLine}</span>
+                      </p>
+                    )
+                  ) : (
+                    <p className="text-[11px] font-medium text-amber-800">
+                      Pilih minimal satu isi salinan (Nama Barang, Sisa Stok, atau Terjual).
+                    </p>
+                  )}
+                </div>
+              )}
+
               {copyStatus === 'copied' && selectedItems.length > 0 && (
                 <p
                   role="status"
@@ -1004,7 +1158,7 @@ export function BarangTableView({
                 >
                   <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>
-                    {formatAngka(selectedItems.length)} nama barang beserta sisa stok berhasil disalin ke clipboard.
+                    {formatAngka(selectedItems.length)} baris data barang berhasil disalin ke clipboard.
                   </span>
                 </p>
               )}
@@ -1019,7 +1173,7 @@ export function BarangTableView({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               {selectedItems.length > 0 ? (
                 <>
                   <button
@@ -1031,8 +1185,9 @@ export function BarangTableView({
                   </button>
                   <button
                     type="button"
+                    disabled={!hasAnyCopyFieldSelected}
                     onClick={handleCopySelectedNamaStok}
-                    className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 ${
                       copyStatus === 'copied'
                         ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                         : 'border-slate-300 bg-white text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/70 hover:text-emerald-800'
@@ -1046,9 +1201,23 @@ export function BarangTableView({
                     <span>
                       {copyStatus === 'copied'
                         ? 'Tersalin!'
-                        : `Salin Nama & Sisa Stok (${formatAngka(selectedItems.length)})`}
+                        : `Salin (${formatAngka(selectedItems.length)})`}
                     </span>
                   </button>
+                  {onCreateStokOpname && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpnameInitialSelectedIds(selectedIds);
+                        setOpnameInitialTab('sesi');
+                        setIsOpnameModalOpen(true);
+                      }}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                    >
+                      <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Cek Stok ({formatAngka(selectedItems.length)})</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setIsBelanjaModalOpen(true)}
@@ -1536,6 +1705,20 @@ export function BarangTableView({
             onClose={() => setIsSusutModalOpen(false)}
             onCreateSusut={onCreateSusut}
             onDeleteSusut={onDeleteSusut}
+          />
+        )}
+
+        {onCreateStokOpname && (
+          <StokOpnameModal
+            isOpen={isOpnameModalOpen}
+            uid={uid}
+            items={items}
+            opnameLogs={opnameLogs}
+            initialSelectedIds={opnameInitialSelectedIds}
+            initialTab={opnameInitialTab}
+            isSubmitting={isSubmitting}
+            onClose={() => setIsOpnameModalOpen(false)}
+            onSaveOpname={onCreateStokOpname}
           />
         )}
       </section>

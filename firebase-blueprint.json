@@ -425,6 +425,179 @@
         "tanggal",
         "createdAt"
       ]
+    },
+    "StokOpname": {
+      "title": "StokOpname",
+      "description": "Riwayat sesi pengecekan stok fisik (stock opname) dan ringkasan penyesuaian stok toko.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cakupanMode": {
+          "type": "string",
+          "description": "Mode cakupan barang yang dicek pada sesi opname.",
+          "enum": ["semua", "tag", "pilihan"]
+        },
+        "cakupanLabel": {
+          "type": "string",
+          "description": "Label deskriptif cakupan barang yang dicek.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "catatan": {
+          "type": "string",
+          "description": "Catatan tambahan untuk sesi pengecekan stok ini.",
+          "maxLength": 300
+        },
+        "totalProdukDicek": {
+          "type": "integer",
+          "description": "Jumlah jenis produk yang dihitung fisiknya dalam sesi ini."
+        },
+        "totalCocok": {
+          "type": "integer",
+          "description": "Jumlah produk yang stok fisiknya sesuai dengan stok sistem."
+        },
+        "totalSelisihLebih": {
+          "type": "integer",
+          "description": "Jumlah produk yang stok fisiknya lebih banyak dari stok sistem."
+        },
+        "totalSelisihKurang": {
+          "type": "integer",
+          "description": "Jumlah produk yang stok fisiknya lebih sedikit dari stok sistem."
+        },
+        "totalNilaiSelisih": {
+          "type": "number",
+          "description": "Total selisih nilai modal dalam Rupiah (negatif berarti kurang/hilang, positif berarti lebih)."
+        },
+        "tanggal": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Tanggal dan waktu pelaksanaan opname dalam format ISO 8601.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencatatan dokumen di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "cakupanMode",
+        "cakupanLabel",
+        "catatan",
+        "totalProdukDicek",
+        "totalCocok",
+        "totalSelisihLebih",
+        "totalSelisihKurang",
+        "totalNilaiSelisih",
+        "tanggal",
+        "createdAt"
+      ]
+    },
+    "StokOpnameItem": {
+      "title": "StokOpnameItem",
+      "description": "Rincian hasil perbandingan stok fisik vs sistem untuk setiap produk dalam satu sesi stock opname.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "opnameId": {
+          "type": "string",
+          "description": "ID dokumen sesi stock opname induk.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barangId": {
+          "type": "string",
+          "description": "ID dokumen barang yang dicek.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaBarang": {
+          "type": "string",
+          "description": "Salinan nama produk saat pengecekan dilakukan.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "jenisSatuan": {
+          "type": "string",
+          "description": "Jenis satuan produk saat pengecekan.",
+          "enum": ["unit", "eceran", "timbang"]
+        },
+        "hargaModal": {
+          "type": "number",
+          "description": "Harga modal per unit/bungkus atau per kg saat pengecekan."
+        },
+        "isiPerBungkus": {
+          "type": "integer",
+          "description": "Jumlah batang per bungkus untuk rokok eceran, atau 0 untuk produk non-eceran."
+        },
+        "stokSistem": {
+          "type": "integer",
+          "description": "Stok tercatat di sistem sebelum penyesuaian (unit/bungkus atau gram)."
+        },
+        "sisaBatangSistem": {
+          "type": "integer",
+          "description": "Sisa batang ketengan di sistem sebelum penyesuaian (0 jika non-eceran)."
+        },
+        "stokFisik": {
+          "type": "integer",
+          "description": "Stok fisik hasil penghitungan (unit/bungkus atau gram)."
+        },
+        "sisaBatangFisik": {
+          "type": "integer",
+          "description": "Sisa batang ketengan fisik hasil penghitungan (0 jika non-eceran)."
+        },
+        "selisihSatuanDasar": {
+          "type": "integer",
+          "description": "Selisih bersih dalam satuan dasar (unit, batang, atau gram)."
+        },
+        "nilaiSelisihModal": {
+          "type": "number",
+          "description": "Nilai selisih modal dalam Rupiah (positif = lebih, negatif = kurang)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Status perbandingan fisik vs sistem.",
+          "enum": ["cocok", "lebih", "kurang"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencatatan dokumen di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "opnameId",
+        "barangId",
+        "namaBarang",
+        "jenisSatuan",
+        "hargaModal",
+        "isiPerBungkus",
+        "stokSistem",
+        "sisaBatangSistem",
+        "stokFisik",
+        "sisaBatangFisik",
+        "selisihSatuanDasar",
+        "nilaiSelisihModal",
+        "status",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -463,6 +636,18 @@
         "$ref": "#/entities/SusutStok"
       },
       "description": "Koleksi catatan ikan mati dan penyusutan berat stok untuk produk timbangan."
+    },
+    "/stokOpname/{opnameId}": {
+      "schema": {
+        "$ref": "#/entities/StokOpname"
+      },
+      "description": "Koleksi riwayat sesi pengecekan stok barang (stock opname)."
+    },
+    "/stokOpname/{opnameId}/items/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/StokOpnameItem"
+      },
+      "description": "Subkoleksi rincian hasil pengecekan per produk dalam sebuah sesi stock opname."
     }
   }
 }

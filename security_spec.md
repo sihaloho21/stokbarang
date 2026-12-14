@@ -15,20 +15,21 @@
 12. `Barang.tags` (up to 10 tags, max 30 chars each) and `#timbang:{"u":"kg"}` mode markers are serialized within `Barang.keterangan` (<= 500 chars total) to remain compatible with the existing 8-field `Barang` Firestore schema.
 13. `Karyawan` (`emp-*`), `Penggajian` (`pay-*`), `BonusKategori` (`bcat-*`), and multi-category bonus overflow (`pext-*`) records are persisted under `draftBelanja` (`status: 'draft'`) owned by `request.auth.uid`, with compact JSON metadata `<= 200` chars in `catatan` and validated numeric bounds matching `isValidDraftBelanja`.
 14. Every `SusutStok` document belongs strictly to `request.auth.uid`, must reference an existing `Barang` owned by `request.auth.uid`, enforces integer `beratGram >= 1 && <= 100000000` and `jenisSusut in ['ikan_mati', 'susut_timbang', 'rusak']`, and is immutable (`allow update: if false;`).
+15. Every `StokOpname` and `StokOpnameItem` document belongs strictly to `request.auth.uid` and is append-only (`allow update: if false; allow delete: if false;`). `StokOpnameItem` must reference an existing parent `StokOpname` and an existing `Barang` owned by `request.auth.uid`, with exact `opnameId` binding and strict integer/enum validation.
 
 ## 2. Adversarial Payloads (Dirty Dozen)
 1. Unauthenticated read/write on `/barang/{id}` -> `PERMISSION_DENIED`
 2. Unverified email (`email_verified: false`) creating `/barang/{id}` -> `PERMISSION_DENIED`
 3. Spoofed `ownerId` (`ownerId != request.auth.uid`) on create -> `PERMISSION_DENIED`
-4. Shadow field (`isAdmin: true`) injected on `Barang`, `DraftBelanja`, `JejakWac`, or `SusutStok` create -> `PERMISSION_DENIED`
+4. Shadow field (`isAdmin: true`) injected on `Barang`, `DraftBelanja`, `JejakWac`, `SusutStok`, or `StokOpname` create -> `PERMISSION_DENIED`
 5. Shadow field (`extra: "hack"`) injected on `Barang` or `DraftBelanja` update -> `PERMISSION_DENIED`
 6. Negative `stok: -1` or float `stok: 1.5` -> `PERMISSION_DENIED`
 7. Negative `hargaModal: -500` or `hargaJual: -100` -> `PERMISSION_DENIED`
 8. Oversized `nama` (> 120 chars) or oversized document ID (> 128 chars / invalid chars) -> `PERMISSION_DENIED`
 9. Client-forged `createdAt`, `updatedAt`, or `approvedAt` not matching `request.time` -> `PERMISSION_DENIED`
 10. Cross-user `ownerId` mutation on `Barang` or `DraftBelanja` update -> `PERMISSION_DENIED`
-11. Orphan `Penjualan`, `DraftBelanjaItem`, `JejakWac`, or `SusutStok` creation referencing a nonexistent or another user's parent document -> `PERMISSION_DENIED`
+11. Orphan `Penjualan`, `DraftBelanjaItem`, `JejakWac`, `SusutStok`, or `StokOpnameItem` creation referencing a nonexistent or another user's parent document -> `PERMISSION_DENIED`
 12. Terminal state tampering: updating a `'selesai'` `DraftBelanja` or its `DraftBelanjaItem`s, or creating a `'selesai'` draft directly -> `PERMISSION_DENIED`
 13. Unit conversion bypass: creating a `DraftBelanjaItem` with `satuan: 'slop'`, `qty: 2`, and `totalBungkus: 2` (instead of `20`), or mismatched `kg`-to-gram conversion -> `PERMISSION_DENIED`
-14. `Penjualan`, `JejakWac`, or `SusutStok` update/tampering attempt -> `PERMISSION_DENIED`
-
+14. `Penjualan`, `JejakWac`, `SusutStok`, `StokOpname`, or `StokOpnameItem` update/tampering attempt -> `PERMISSION_DENIED`
+15. `StokOpname` creation with `totalProdukDicek: 0` or mismatched `totalCocok + totalSelisihLebih + totalSelisihKurang != totalProdukDicek` -> `PERMISSION_DENIED`

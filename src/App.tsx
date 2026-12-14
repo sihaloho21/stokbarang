@@ -42,6 +42,7 @@ import {
   createKaryawanInDb,
   createOperasionalKategoriInDb,
   createPenggajianInDb,
+  createStokOpnameInDb,
   createSusutStokInDb,
   deleteBarangFromDb,
   deleteBiayaOperasionalInDb,
@@ -59,6 +60,7 @@ import {
   subscribeDraftBelanja,
   subscribeJejakWac,
   subscribePenjualan,
+  subscribeStokOpname,
   subscribeSusutStok,
   updateBarangBatasAlertInDb,
   updateBarangInDb,
@@ -71,6 +73,7 @@ import {
   ActivePage,
   BarangItem,
   CreateDraftBelanjaItemPayload,
+  CreateStokOpnamePayload,
   CreateSusutStokInput,
   DEFAULT_LOW_STOCK_THRESHOLD,
   DraftBelanja,
@@ -78,6 +81,7 @@ import {
   JejakWacItem,
   KoreksiHppMode,
   PenjualanItem,
+  StokOpnameHeader,
   SusutStokItem,
   collectAvailableTags,
   formatAngka,
@@ -202,6 +206,12 @@ function formatWriteError(error: unknown): string {
     message.includes('tidak dapat menggunakan satuan kg') ||
     message.includes('bukan produk timbangan') ||
     message.includes('sudah dihapus') ||
+    message.includes('Cakupan pengecekan') ||
+    message.includes('Tanggal pengecekan') ||
+    message.includes('Jumlah stok fisik') ||
+    message.includes('Jumlah sisa batang fisik') ||
+    message.includes('Isi stok fisik') ||
+    message.includes('Salah satu barang tidak ditemukan') ||
     message.includes('Total kuantitas pada daftar belanja')
   ) {
     return message;
@@ -226,6 +236,7 @@ export default function App() {
   const [operasionalKategori, setOperasionalKategori] = useState<OperasionalKategoriItem[]>([]);
   const [wacLogs, setWacLogs] = useState<JejakWacItem[]>([]);
   const [susutLogs, setSusutLogs] = useState<SusutStokItem[]>([]);
+  const [opnameLogs, setOpnameLogs] = useState<StokOpnameHeader[]>([]);
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(DEFAULT_LOW_STOCK_THRESHOLD);
   const [lowStockConfigDocId, setLowStockConfigDocId] = useState<string | null>(null);
   const [barangStockAlertOnly, setBarangStockAlertOnly] = useState(false);
@@ -269,6 +280,7 @@ export default function App() {
         setOperasionalKategori([]);
         setWacLogs([]);
         setSusutLogs([]);
+        setOpnameLogs([]);
         setLowStockThreshold(DEFAULT_LOW_STOCK_THRESHOLD);
         setLowStockConfigDocId(null);
         setBarangStockAlertOnly(false);
@@ -289,9 +301,18 @@ export default function App() {
     let draftsLoaded = false;
     let wacLoaded = false;
     let susutLoaded = false;
+    let opnameLoaded = false;
 
     const markLoaded = () => {
-      if (isActive && barangLoaded && salesLoaded && draftsLoaded && wacLoaded && susutLoaded) {
+      if (
+        isActive &&
+        barangLoaded &&
+        salesLoaded &&
+        draftsLoaded &&
+        wacLoaded &&
+        susutLoaded &&
+        opnameLoaded
+      ) {
         setDataLoading(false);
       }
     };
@@ -380,6 +401,17 @@ export default function App() {
       handleSubError
     );
 
+    const unsubOpname = subscribeStokOpname(
+      user.uid,
+      (nextOpname) => {
+        if (!isActive) return;
+        setOpnameLogs(nextOpname);
+        opnameLoaded = true;
+        markLoaded();
+      },
+      handleSubError
+    );
+
     return () => {
       isActive = false;
       unsubBarang();
@@ -387,6 +419,7 @@ export default function App() {
       unsubDrafts();
       unsubWac();
       unsubSusut();
+      unsubOpname();
     };
   }, [authReady, user]);
 
@@ -1046,6 +1079,26 @@ export default function App() {
     }
   }
 
+  async function handleCreateStokOpname(
+    payload: CreateStokOpnamePayload
+  ): Promise<string | null> {
+    if (!user) return null;
+    setIsSubmitting(true);
+    try {
+      const result = await createStokOpnameInDb(user.uid, payload);
+      setFeedback({
+        type: 'success',
+        message: `Cek stok tersimpan (${formatAngka(result.totalProdukDicek)} produk dicek, ${formatAngka(result.updatedCount)} stok diperbarui).`,
+      });
+      return result.opnameId;
+    } catch (error) {
+      setFeedback({ type: 'error', message: formatWriteError(error) });
+      return null;
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
   const availableTags = useMemo(() => collectAvailableTags(items), [items]);
   const lowStockSummary = useMemo(
     () => hitungPeringatanStok(items, lowStockThreshold),
@@ -1449,6 +1502,7 @@ export default function App() {
             <BarangTableView
               uid={user.uid}
               items={items}
+              sales={sales}
               drafts={drafts}
               wacLogs={wacLogs}
               susutLogs={susutLogs}
@@ -1472,6 +1526,8 @@ export default function App() {
               onDeleteDraftBelanja={handleDeleteDraftBelanja}
               onCreateSusut={handleCreateSusutStok}
               onDeleteSusut={handleDeleteSusutStok}
+              opnameLogs={opnameLogs}
+              onCreateStokOpname={handleCreateStokOpname}
             />
           ) : activePage === 'kasir' ? (
             <KasirView

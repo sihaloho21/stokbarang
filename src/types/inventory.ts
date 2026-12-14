@@ -2240,3 +2240,420 @@ export function formatRestockRokokCopyText(rokokAnalysis: RokokAnalysisResult): 
 
   return lines.join('\n').trim();
 }
+
+export type StokOpnameCakupanMode = 'semua' | 'tag' | 'pilihan';
+export type StokOpnameItemJenis = 'unit' | 'eceran' | 'timbang';
+export type StokOpnameItemStatus = 'cocok' | 'lebih' | 'kurang';
+
+export interface StokOpnameHeader {
+  id: string;
+  cakupanMode: StokOpnameCakupanMode;
+  cakupanLabel: string;
+  catatan: string;
+  totalProdukDicek: number;
+  totalCocok: number;
+  totalSelisihLebih: number;
+  totalSelisihKurang: number;
+  totalNilaiSelisih: number;
+  tanggal: string;
+  createdAtIso: string;
+}
+
+export interface StokOpnameItem {
+  id: string;
+  opnameId: string;
+  barangId: string;
+  namaBarang: string;
+  jenisSatuan: StokOpnameItemJenis;
+  hargaModal: number;
+  isiPerBungkus: number;
+  stokSistem: number;
+  sisaBatangSistem: number;
+  stokFisik: number;
+  sisaBatangFisik: number;
+  selisihSatuanDasar: number;
+  nilaiSelisihModal: number;
+  status: StokOpnameItemStatus;
+  createdAtIso: string;
+}
+
+export interface StokOpnameEntryInput {
+  barangId: string;
+  stokFisik: number;
+  sisaBatangFisik?: number;
+}
+
+export interface StokOpnameItemPreview {
+  barangId: string;
+  namaBarang: string;
+  jenisSatuan: StokOpnameItemJenis;
+  hargaModal: number;
+  isiPerBungkus: number;
+  stokSistem: number;
+  sisaBatangSistem: number;
+  stokFisik: number;
+  sisaBatangFisik: number;
+  selisihSatuanDasar: number;
+  nilaiSelisihModal: number;
+  status: StokOpnameItemStatus;
+}
+
+export interface CreateStokOpnamePayload {
+  cakupanMode: StokOpnameCakupanMode;
+  cakupanLabel: string;
+  catatan: string;
+  tanggal: string;
+  entries: StokOpnameEntryInput[];
+}
+
+export function getStokOpnameItemJenis(item: BarangItem): StokOpnameItemJenis {
+  if (item.timbangConfig) return 'timbang';
+  if (item.eceranConfig) return 'eceran';
+  return 'unit';
+}
+
+export function hitungPreviewOpnameItem(
+  item: BarangItem,
+  rawStokFisik: number,
+  rawSisaBatangFisik = 0
+): StokOpnameItemPreview {
+  const jenisSatuan = getStokOpnameItemJenis(item);
+  const stokSistem = Math.max(0, Math.round(item.stok));
+
+  if (jenisSatuan === 'timbang') {
+    const stokFisik = Math.max(0, Math.round(rawStokFisik));
+    const selisihSatuanDasar = stokFisik - stokSistem;
+    const nilaiSelisihModal = Math.round(
+      (selisihSatuanDasar / TIMBANG_GRAM_PER_KG) * item.hargaModal
+    );
+    const status: StokOpnameItemStatus =
+      selisihSatuanDasar === 0 ? 'cocok' : selisihSatuanDasar > 0 ? 'lebih' : 'kurang';
+    return {
+      barangId: item.id,
+      namaBarang: item.nama,
+      jenisSatuan,
+      hargaModal: item.hargaModal,
+      isiPerBungkus: 0,
+      stokSistem,
+      sisaBatangSistem: 0,
+      stokFisik,
+      sisaBatangFisik: 0,
+      selisihSatuanDasar,
+      nilaiSelisihModal,
+      status,
+    };
+  }
+
+  if (jenisSatuan === 'eceran' && item.eceranConfig) {
+    const isiPerBungkus = item.eceranConfig.isiPerBungkus;
+    const sisaBatangSistem = item.eceranConfig.sisaBatang;
+    const totalBatangSistem = stokSistem * isiPerBungkus + sisaBatangSistem;
+
+    const cleanBungkusFisik = Math.max(0, Math.round(rawStokFisik));
+    const cleanSisaRaw = Math.max(0, Math.round(rawSisaBatangFisik));
+    const extraBungkus = Math.floor(cleanSisaRaw / isiPerBungkus);
+    const stokFisik = cleanBungkusFisik + extraBungkus;
+    const sisaBatangFisik = cleanSisaRaw % isiPerBungkus;
+
+    const totalBatangFisik = stokFisik * isiPerBungkus + sisaBatangFisik;
+    const selisihSatuanDasar = totalBatangFisik - totalBatangSistem;
+    const nilaiSelisihModal = Math.round(
+      (selisihSatuanDasar / isiPerBungkus) * item.hargaModal
+    );
+    const status: StokOpnameItemStatus =
+      selisihSatuanDasar === 0 ? 'cocok' : selisihSatuanDasar > 0 ? 'lebih' : 'kurang';
+    return {
+      barangId: item.id,
+      namaBarang: item.nama,
+      jenisSatuan,
+      hargaModal: item.hargaModal,
+      isiPerBungkus,
+      stokSistem,
+      sisaBatangSistem,
+      stokFisik,
+      sisaBatangFisik,
+      selisihSatuanDasar,
+      nilaiSelisihModal,
+      status,
+    };
+  }
+
+  const stokFisik = Math.max(0, Math.round(rawStokFisik));
+  const selisihSatuanDasar = stokFisik - stokSistem;
+  const nilaiSelisihModal = Math.round(selisihSatuanDasar * item.hargaModal);
+  const status: StokOpnameItemStatus =
+    selisihSatuanDasar === 0 ? 'cocok' : selisihSatuanDasar > 0 ? 'lebih' : 'kurang';
+  return {
+    barangId: item.id,
+    namaBarang: item.nama,
+    jenisSatuan: 'unit',
+    hargaModal: item.hargaModal,
+    isiPerBungkus: 0,
+    stokSistem,
+    sisaBatangSistem: 0,
+    stokFisik,
+    sisaBatangFisik: 0,
+    selisihSatuanDasar,
+    nilaiSelisihModal,
+    status,
+  };
+}
+
+export function formatOpnameStockCountLabel(params: {
+  jenisSatuan: StokOpnameItemJenis;
+  stok: number;
+  sisaBatang?: number;
+}): string {
+  const { jenisSatuan, stok, sisaBatang = 0 } = params;
+  if (jenisSatuan === 'timbang') {
+    return formatBeratGram(stok);
+  }
+  if (jenisSatuan === 'eceran') {
+    if (sisaBatang > 0) {
+      return `${formatAngka(stok)} bks + ${formatAngka(sisaBatang)} btg`;
+    }
+    return `${formatAngka(stok)} bks`;
+  }
+  return `${formatAngka(stok)} unit`;
+}
+
+export function formatSelisihOpnameLabel(params: {
+  jenisSatuan: StokOpnameItemJenis;
+  selisihSatuanDasar: number;
+  isiPerBungkus?: number;
+}): string {
+  const { jenisSatuan, selisihSatuanDasar, isiPerBungkus = 0 } = params;
+  if (selisihSatuanDasar === 0) return 'Cocok (0)';
+  const sign = selisihSatuanDasar > 0 ? '+' : '-';
+  const abs = Math.abs(selisihSatuanDasar);
+
+  if (jenisSatuan === 'timbang') {
+    return `${sign}${formatBeratGram(abs)}`;
+  }
+
+  if (jenisSatuan === 'eceran' && isiPerBungkus > 0) {
+    const bks = Math.floor(abs / isiPerBungkus);
+    const btg = abs % isiPerBungkus;
+    if (bks > 0 && btg > 0) {
+      return `${sign}${formatAngka(bks)} bks ${formatAngka(btg)} btg`;
+    }
+    if (bks > 0) {
+      return `${sign}${formatAngka(bks)} bks`;
+    }
+    return `${sign}${formatAngka(btg)} btg`;
+  }
+
+  return `${sign}${formatAngka(abs)} unit`;
+}
+
+export function formatStokOpnameCopyText(
+  header: StokOpnameHeader,
+  items: StokOpnameItem[]
+): string {
+  const lines: string[] = [];
+  lines.push('*HASIL CEK STOK (STOCK OPNAME)*');
+  lines.push(`Tanggal: ${formatTanggalJam(header.tanggal || header.createdAtIso)}`);
+  lines.push(`Cakupan: ${header.cakupanLabel}`);
+  if (header.catatan) {
+    lines.push(`Catatan: ${header.catatan}`);
+  }
+  lines.push('');
+  lines.push(
+    `Dicek: ${formatAngka(header.totalProdukDicek)} produk | Cocok: ${formatAngka(header.totalCocok)} | Lebih: ${formatAngka(header.totalSelisihLebih)} | Kurang: ${formatAngka(header.totalSelisihKurang)}`
+  );
+  const nilaiSign = header.totalNilaiSelisih > 0 ? '+' : header.totalNilaiSelisih < 0 ? '-' : '';
+  lines.push(
+    `Total Nilai Selisih Modal: ${nilaiSign}${formatRupiah(Math.abs(header.totalNilaiSelisih))}`
+  );
+
+  const selisihItems = items.filter((item) => item.status !== 'cocok');
+  if (selisihItems.length > 0) {
+    lines.push('');
+    lines.push('*Daftar Barang Selisih:*');
+    for (const item of selisihItems) {
+      const sisLabel = formatOpnameStockCountLabel({
+        jenisSatuan: item.jenisSatuan,
+        stok: item.stokSistem,
+        sisaBatang: item.sisaBatangSistem,
+      });
+      const fisLabel = formatOpnameStockCountLabel({
+        jenisSatuan: item.jenisSatuan,
+        stok: item.stokFisik,
+        sisaBatang: item.sisaBatangFisik,
+      });
+      const diffLabel = formatSelisihOpnameLabel({
+        jenisSatuan: item.jenisSatuan,
+        selisihSatuanDasar: item.selisihSatuanDasar,
+        isiPerBungkus: item.isiPerBungkus,
+      });
+      const valSign = item.nilaiSelisihModal > 0 ? '+' : item.nilaiSelisihModal < 0 ? '-' : '';
+      lines.push(
+        `- ${item.namaBarang}: Sistem ${sisLabel} -> Fisik ${fisLabel} (${diffLabel} · ${valSign}${formatRupiah(Math.abs(item.nilaiSelisihModal))})`
+      );
+    }
+  } else {
+    lines.push('');
+    lines.push('Semua produk yang dicek sesuai dengan stok sistem.');
+  }
+
+  return lines.join('\n').trim();
+}
+
+export type BarangCopyRangeDays = 7 | 14 | 21 | 30;
+
+export const BARANG_COPY_RANGE_OPTIONS: Array<{
+  days: BarangCopyRangeDays;
+  label: string;
+  shortLabel: string;
+}> = [
+  { days: 7, label: '1 minggu (7 hari)', shortLabel: '7 hari' },
+  { days: 14, label: '2 minggu (14 hari)', shortLabel: '14 hari' },
+  { days: 21, label: '3 minggu (21 hari)', shortLabel: '21 hari' },
+  { days: 30, label: '1 bulan (30 hari)', shortLabel: '30 hari' },
+];
+
+export interface BarangCopyOptions {
+  includeNama: boolean;
+  includeSisaStok: boolean;
+  includeTerjual: boolean;
+  rangeDays: BarangCopyRangeDays;
+}
+
+export function hitungTerjualProdukPerRentang(params: {
+  items: BarangItem[];
+  sales: PenjualanItem[];
+  rangeDays: BarangCopyRangeDays;
+  now?: Date;
+}): Map<string, string> {
+  const refNow = params.now ?? new Date();
+  const safeDays = Math.max(1, Math.round(params.rangeDays));
+  const endTimestamp = new Date(
+    refNow.getFullYear(),
+    refNow.getMonth(),
+    refNow.getDate(),
+    23,
+    59,
+    59,
+    999
+  ).getTime();
+  const startTimestamp = new Date(
+    refNow.getFullYear(),
+    refNow.getMonth(),
+    refNow.getDate() - (safeDays - 1),
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  const itemById = new Map<string, BarangItem>(params.items.map((item) => [item.id, item]));
+  const itemByName = new Map<string, BarangItem>(
+    params.items.map((item) => [item.nama.trim().toLowerCase(), item])
+  );
+
+  const accMap = new Map<
+    string,
+    { totalUnit: number; totalBatang: number; totalGram: number }
+  >();
+  for (const item of params.items) {
+    accMap.set(item.id, { totalUnit: 0, totalBatang: 0, totalGram: 0 });
+  }
+
+  for (const sale of params.sales) {
+    const saleTime = new Date(sale.tanggal).getTime();
+    if (Number.isNaN(saleTime) || saleTime < startTimestamp || saleTime > endTimestamp) {
+      continue;
+    }
+
+    const matched =
+      itemById.get(sale.barangId) ?? itemByName.get(sale.namaBarang.trim().toLowerCase());
+    if (!matched) continue;
+
+    const acc = accMap.get(matched.id);
+    if (!acc) continue;
+
+    const { meta } = decodeSaleCatatan(sale.catatan);
+
+    if (matched.timbangConfig) {
+      const gram =
+        meta && isWeightUnit(meta.unit) && meta.qtyInput
+          ? toGramFromWeightUnit(meta.qtyInput, meta.unit)
+          : sale.jumlah;
+      acc.totalGram += Math.max(0, Math.round(gram));
+      continue;
+    }
+
+    if (matched.eceranConfig) {
+      const isi = meta?.isiPerBungkus ?? matched.eceranConfig.isiPerBungkus;
+      if (meta?.unit === 'batang') {
+        acc.totalBatang += Math.max(0, Math.round(sale.jumlah));
+      } else {
+        acc.totalBatang += Math.max(0, Math.round(sale.jumlah)) * isi;
+      }
+      continue;
+    }
+
+    acc.totalUnit += Math.max(0, Math.round(sale.jumlah));
+  }
+
+  const result = new Map<string, string>();
+  for (const item of params.items) {
+    const acc = accMap.get(item.id) ?? { totalUnit: 0, totalBatang: 0, totalGram: 0 };
+    if (item.timbangConfig) {
+      result.set(item.id, acc.totalGram > 0 ? formatBeratGram(acc.totalGram) : '0 g');
+    } else if (item.eceranConfig) {
+      const isi = item.eceranConfig.isiPerBungkus;
+      const bks = Math.floor(acc.totalBatang / isi);
+      const btg = acc.totalBatang % isi;
+      if (bks > 0 && btg > 0) {
+        result.set(item.id, `${formatAngka(bks)} bks + ${formatAngka(btg)} btg`);
+      } else if (bks > 0) {
+        result.set(item.id, `${formatAngka(bks)} bks`);
+      } else if (btg > 0) {
+        result.set(item.id, `${formatAngka(btg)} btg`);
+      } else {
+        result.set(item.id, '0 bks');
+      }
+    } else {
+      result.set(item.id, `${formatAngka(acc.totalUnit)} unit`);
+    }
+  }
+
+  return result;
+}
+
+export function formatSelectedBarangCopyText(params: {
+  selectedItems: BarangItem[];
+  terjualMap: Map<string, string>;
+  options: BarangCopyOptions;
+}): string {
+  const { selectedItems, terjualMap, options } = params;
+  if (!options.includeNama && !options.includeSisaStok && !options.includeTerjual) {
+    return '';
+  }
+
+  const lines = selectedItems
+    .map((item) => {
+      const parts: string[] = [];
+      if (options.includeNama) {
+        parts.push(item.nama);
+      }
+      if (options.includeSisaStok) {
+        parts.push(`Sisa Stok: ${formatStokRokokDisplay(item)}`);
+      }
+      if (options.includeTerjual) {
+        const defaultZero = item.timbangConfig
+          ? '0 g'
+          : item.eceranConfig
+            ? '0 bks'
+            : '0 unit';
+        const terjualLabel = terjualMap.get(item.id) ?? defaultZero;
+        parts.push(`Terjual (${options.rangeDays} hari): ${terjualLabel}`);
+      }
+      return parts.join(' | ');
+    })
+    .filter((line) => line.length > 0);
+
+  return lines.join('\n');
+}
+
