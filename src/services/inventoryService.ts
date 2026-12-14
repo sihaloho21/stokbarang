@@ -18,6 +18,7 @@ import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   BarangItem,
   CreateDraftBelanjaItemPayload,
+  CreateSusutStokInput,
   DEFAULT_LOW_STOCK_THRESHOLD,
   DraftBelanja,
   DraftBelanjaItem,
@@ -25,6 +26,7 @@ import {
   JejakWacSumber,
   KoreksiHppMode,
   MAX_LOW_STOCK_THRESHOLD,
+  MAX_TIMBANG_ALERT_GRAM,
   MIN_LOW_STOCK_THRESHOLD,
   MIN_PRODUCT_ALERT_THRESHOLD,
   PenjualanItem,
@@ -32,15 +34,21 @@ import {
   SYSTEM_CONFIG_DOC_PREFIX,
   SaleSatuanType,
   SatuanBelanja,
+  SusutJenis,
+  SusutStokItem,
+  TIMBANG_GRAM_PER_KG,
   decodeKeteranganAndTags,
   decodeSaleCatatan,
   decodeSystemConfigDocument,
   encodeKeteranganWithTags,
   encodeLowStockConfigPayload,
   encodeSaleCatatanWithMeta,
+  formatBeratGram,
   getTotalBatang,
   hitungPenjualanItem,
   hitungWac,
+  isWeightUnit,
+  toGramFromWeightUnit,
 } from '../types/inventory';
 import {
   BONUS_KATEGORI_MAX_LENGTH,
@@ -78,6 +86,7 @@ const PENJUALAN_COLLECTION = 'penjualan';
 const DRAFT_BELANJA_COLLECTION = 'draftBelanja';
 const DRAFT_BELANJA_ITEMS_SUBCOLLECTION = 'items';
 const JEJAK_WAC_COLLECTION = 'jejakWac';
+const SUSUT_STOK_COLLECTION = 'susutStok';
 
 const LEGACY_LOCAL_BARANG_KEY = 'stok_barang_toko_v1';
 const LEGACY_LOCAL_SALES_KEY = 'penjualan_barang_toko_v1';
@@ -87,9 +96,11 @@ export const BARANG_KETERANGAN_MAX_LENGTH = 500;
 export const PENJUALAN_CATATAN_MAX_LENGTH = 300;
 export const DRAFT_CATATAN_MAX_LENGTH = 200;
 export const WAC_ALASAN_MAX_LENGTH = 300;
+export const SUSUT_ALASAN_MAX_LENGTH = 300;
 export const BARANG_HARGA_MAX = 100_000_000_000;
 export const BARANG_STOK_MAX = 100_000_000;
 export const DRAFT_QTY_MAX = 1_000_000;
+export const DRAFT_KG_QTY_MAX = 100_000;
 export const DRAFT_MAX_ITEMS = 200;
 
 export function clearLegacyDemoData(): void {
@@ -151,6 +162,7 @@ export function subscribeBarang(
           tags: decoded.tags,
           batasAlert: decoded.batasAlert,
           eceranConfig: decoded.eceranConfig,
+          timbangConfig: decoded.timbangConfig,
           _createdMs: timestampToMillis(data.createdAt),
         };
       });
@@ -412,7 +424,12 @@ export async function fetchDraftBelanjaItems(
     const items: Array<DraftBelanjaItem & { _createdMs: number }> = snapshot.docs.map(
       (docSnap) => {
         const data = docSnap.data();
-        const satuan: SatuanBelanja = data.satuan === 'slop' ? 'slop' : 'bungkus';
+        const satuan: SatuanBelanja =
+          data.satuan === 'kg'
+            ? 'kg'
+            : data.satuan === 'slop'
+              ? 'slop'
+              : 'bungkus';
         return {
           id: docSnap.id,
           draftId: typeof data.draftId === 'string' ? data.draftId : draftId,
@@ -460,6 +477,7 @@ export async function createDraftBelanjaInDb(
     namaBarang: string;
     hargaModal: number;
     hargaJual: number;
+    isTimbang: boolean;
   }> = [];
 
   const preparedItems = entries.map((entry) => {
@@ -467,9 +485,25 @@ export async function createDraftBelanjaInDb(
     if (!cleanNama) {
       throw new Error('Nama barang pada daftar belanja wajib diisi.');
     }
-    if (!Number.isInteger(entry.qty) || entry.qty < 1 || entry.qty > DRAFT_QTY_MAX) {
+
+    const isKg = entry.satuan === 'kg';
+    let safeQty = entry.qty;
+    if (isKg) {
+      if (
+        !Number.isFinite(entry.qty) ||
+        entry.qty < 0.001 ||
+        entry.qty > DRAFT_KG_QTY_MAX
+      ) {
+        throw new Error(`Berat (kg) untuk "${cleanNama}" tidak valid.`);
+      }
+      safeQty = Math.round(entry.qty * TIMBANG_GRAM_PER_KG) / TIMBANG_GRAM_PER_KG;
+      if (safeQty < 0.001) {
+        throw new Error(`Berat (kg) untuk "${cleanNama}" minimal 0,001 kg (1 gram).`);
+      }
+    } else if (!Number.isInteger(entry.qty) || entry.qty < 1 || entry.qty > DRAFT_QTY_MAX) {
       throw new Error(`QTY untuk "${cleanNama}" tidak valid.`);
     }
+
     if (
       !Number.isFinite(entry.hargaModal) ||
       entry.hargaModal < 0 ||
@@ -486,6 +520,7 @@ export async function createDraftBelanjaInDb(
       throw new Error(`Harga jual untuk "${cleanNama}" tidak valid.`);
     }
 
+    const isTimbangNew = Boolean(entry.isTimbang || isKg);
     let resolvedBarangId = entry.barangId;
     if (entry.isManualNew) {
       resolvedBarangId = generateRecordId();
@@ -494,12 +529,16 @@ export async function createDraftBelanjaInDb(
         namaBarang: cleanNama,
         hargaModal: Math.round(entry.hargaModal),
         hargaJual: Math.round(safeHargaJualRaw),
+        isTimbang: isTimbangNew,
       });
     }
 
-    const multiplier = entry.satuan === 'slop' ? SLOP_MULTIPLIER : 1;
-    const totalBungkus = entry.qty * multiplier;
-    const subtotalModal = entry.hargaModal * totalBungkus;
+    const totalBungkus = isKg
+      ? Math.round(safeQty * TIMBANG_GRAM_PER_KG)
+      : safeQty * (entry.satuan === 'slop' ? SLOP_MULTIPLIER : 1);
+    const subtotalModal = isKg
+      ? Math.round(entry.hargaModal * (totalBungkus / TIMBANG_GRAM_PER_KG))
+      : entry.hargaModal * totalBungkus;
 
     grandTotalBungkus += totalBungkus;
     grandTotalModal += subtotalModal;
@@ -509,23 +548,37 @@ export async function createDraftBelanjaInDb(
       barangId: resolvedBarangId,
       namaBarang: cleanNama,
       hargaModal: entry.hargaModal,
-      qty: entry.qty,
+      qty: safeQty,
       satuan: entry.satuan,
       totalBungkus,
       subtotalModal,
     };
   });
 
+  if (grandTotalBungkus > BARANG_STOK_MAX) {
+    throw new Error('Total kuantitas pada daftar belanja melebihi batas maksimum.');
+  }
+
   if (manualNewEntries.length > 0) {
     const barangBatch = writeBatch(db);
     for (const newEntry of manualNewEntries) {
+      const encodedKet = newEntry.isTimbang
+        ? encodeKeteranganWithTags(
+            '',
+            [],
+            BARANG_KETERANGAN_MAX_LENGTH,
+            null,
+            null,
+            { unit: 'kg' }
+          ).value
+        : '';
       barangBatch.set(doc(db, BARANG_COLLECTION, newEntry.newBarangId), {
         ownerId: uid,
         nama: newEntry.namaBarang,
         hargaModal: newEntry.hargaModal,
         hargaJual: newEntry.hargaJual,
         stok: 0,
-        keterangan: '',
+        keterangan: encodedKet,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -683,7 +736,21 @@ export async function updateDraftBelanjaInDb(
   let totalBelanjaModal = 0;
 
   const validatedRows = rows.map((row) => {
-    if (!Number.isInteger(row.qty) || row.qty < 1 || row.qty > DRAFT_QTY_MAX) {
+    const isKg = row.satuan === 'kg';
+    let safeQty = row.qty;
+    if (isKg) {
+      if (
+        !Number.isFinite(row.qty) ||
+        row.qty < 0.001 ||
+        row.qty > DRAFT_KG_QTY_MAX
+      ) {
+        throw new Error(`Berat (kg) untuk "${row.namaBarang}" tidak valid.`);
+      }
+      safeQty = Math.round(row.qty * TIMBANG_GRAM_PER_KG) / TIMBANG_GRAM_PER_KG;
+      if (safeQty < 0.001) {
+        throw new Error(`Berat (kg) untuk "${row.namaBarang}" minimal 0,001 kg.`);
+      }
+    } else if (!Number.isInteger(row.qty) || row.qty < 1 || row.qty > DRAFT_QTY_MAX) {
       throw new Error(`QTY untuk "${row.namaBarang}" tidak valid.`);
     }
     if (
@@ -693,17 +760,25 @@ export async function updateDraftBelanjaInDb(
     ) {
       throw new Error(`Harga beli untuk "${row.namaBarang}" tidak valid.`);
     }
-    const multiplier = row.satuan === 'slop' ? SLOP_MULTIPLIER : 1;
-    const rowBungkus = row.qty * multiplier;
-    const rowSubtotal = row.hargaModal * rowBungkus;
+    const rowBungkus = isKg
+      ? Math.round(safeQty * TIMBANG_GRAM_PER_KG)
+      : safeQty * (row.satuan === 'slop' ? SLOP_MULTIPLIER : 1);
+    const rowSubtotal = isKg
+      ? Math.round(row.hargaModal * (rowBungkus / TIMBANG_GRAM_PER_KG))
+      : row.hargaModal * rowBungkus;
     totalBungkus += rowBungkus;
     totalBelanjaModal += rowSubtotal;
     return {
       ...row,
+      qty: safeQty,
       totalBungkus: rowBungkus,
       subtotalModal: rowSubtotal,
     };
   });
+
+  if (totalBungkus > BARANG_STOK_MAX) {
+    throw new Error('Total kuantitas pada daftar belanja melebihi batas maksimum.');
+  }
 
   try {
     await runTransaction(db, async (transaction) => {
@@ -769,11 +844,31 @@ export async function approveDraftBelanjaInDb(
   let grandTotalModal = 0;
   const incomingByBarangId = new Map<
     string,
-    { bungkus: number; totalCost: number; nama: string }
+    {
+      bungkus: number;
+      totalCost: number;
+      nama: string;
+      hasKg: boolean;
+      hasNonKg: boolean;
+    }
   >();
 
   const validatedRows = rows.map((row) => {
-    if (!Number.isInteger(row.qty) || row.qty < 1 || row.qty > DRAFT_QTY_MAX) {
+    const isKg = row.satuan === 'kg';
+    let safeQty = row.qty;
+    if (isKg) {
+      if (
+        !Number.isFinite(row.qty) ||
+        row.qty < 0.001 ||
+        row.qty > DRAFT_KG_QTY_MAX
+      ) {
+        throw new Error(`Berat (kg) untuk "${row.namaBarang}" tidak valid.`);
+      }
+      safeQty = Math.round(row.qty * TIMBANG_GRAM_PER_KG) / TIMBANG_GRAM_PER_KG;
+      if (safeQty < 0.001) {
+        throw new Error(`Berat (kg) untuk "${row.namaBarang}" minimal 0,001 kg.`);
+      }
+    } else if (!Number.isInteger(row.qty) || row.qty < 1 || row.qty > DRAFT_QTY_MAX) {
       throw new Error(`QTY untuk "${row.namaBarang}" tidak valid.`);
     }
     if (
@@ -783,9 +878,12 @@ export async function approveDraftBelanjaInDb(
     ) {
       throw new Error(`Harga beli untuk "${row.namaBarang}" tidak valid.`);
     }
-    const multiplier = row.satuan === 'slop' ? SLOP_MULTIPLIER : 1;
-    const rowBungkus = row.qty * multiplier;
-    const rowSubtotal = row.hargaModal * rowBungkus;
+    const rowBungkus = isKg
+      ? Math.round(safeQty * TIMBANG_GRAM_PER_KG)
+      : safeQty * (row.satuan === 'slop' ? SLOP_MULTIPLIER : 1);
+    const rowSubtotal = isKg
+      ? Math.round(row.hargaModal * (rowBungkus / TIMBANG_GRAM_PER_KG))
+      : row.hargaModal * rowBungkus;
 
     grandTotalBungkus += rowBungkus;
     grandTotalModal += rowSubtotal;
@@ -795,14 +893,21 @@ export async function approveDraftBelanjaInDb(
       bungkus: (existingAgg?.bungkus ?? 0) + rowBungkus,
       totalCost: (existingAgg?.totalCost ?? 0) + rowSubtotal,
       nama: row.namaBarang,
+      hasKg: Boolean(existingAgg?.hasKg || isKg),
+      hasNonKg: Boolean(existingAgg?.hasNonKg || !isKg),
     });
 
     return {
       ...row,
+      qty: safeQty,
       totalBungkus: rowBungkus,
       subtotalModal: rowSubtotal,
     };
   });
+
+  if (grandTotalBungkus > BARANG_STOK_MAX) {
+    throw new Error('Total kuantitas pada daftar belanja melebihi batas maksimum.');
+  }
 
   const draftRef = doc(db, DRAFT_BELANJA_COLLECTION, draftId);
   const uniqueBarangEntries = Array.from(incomingByBarangId.entries());
@@ -840,11 +945,18 @@ export async function approveDraftBelanjaInDb(
         const liveNama =
           typeof liveData.nama === 'string' && liveData.nama ? liveData.nama : info.nama;
         const decodedLive = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
-        const effectiveOldStok = decodedLive.eceranConfig
-          ? liveStok +
-            decodedLive.eceranConfig.sisaBatang /
-              decodedLive.eceranConfig.isiPerBungkus
-          : liveStok;
+        const isTimbang = Boolean(decodedLive.timbangConfig);
+
+        if (isTimbang && (!info.hasKg || info.hasNonKg)) {
+          throw new Error(
+            `Produk timbangan "${liveNama}" harus menggunakan satuan kg pada daftar belanja.`
+          );
+        }
+        if (!isTimbang && info.hasKg) {
+          throw new Error(
+            `Produk satuan "${liveNama}" tidak dapat menggunakan satuan kg pada daftar belanja.`
+          );
+        }
 
         const nextStok = liveStok + info.bungkus;
         if (nextStok > BARANG_STOK_MAX) {
@@ -853,13 +965,32 @@ export async function approveDraftBelanjaInDb(
           );
         }
 
-        const hargaBeliBaru = Math.round(info.totalCost / info.bungkus);
-        const hppBaru = hitungWac({
-          stokLama: effectiveOldStok,
-          hppLama: liveModal,
-          qtyBaru: info.bungkus,
-          hargaBeliBaru,
-        });
+        let hargaBeliBaru = 0;
+        let hppBaru = liveModal;
+        if (isTimbang) {
+          const effectiveOldKg = liveStok / TIMBANG_GRAM_PER_KG;
+          const incomingKg = info.bungkus / TIMBANG_GRAM_PER_KG;
+          hargaBeliBaru = Math.round(info.totalCost / incomingKg);
+          hppBaru = hitungWac({
+            stokLama: effectiveOldKg,
+            hppLama: liveModal,
+            qtyBaru: incomingKg,
+            hargaBeliBaru,
+          });
+        } else {
+          const effectiveOldStok = decodedLive.eceranConfig
+            ? liveStok +
+              decodedLive.eceranConfig.sisaBatang /
+                decodedLive.eceranConfig.isiPerBungkus
+            : liveStok;
+          hargaBeliBaru = Math.round(info.totalCost / info.bungkus);
+          hppBaru = hitungWac({
+            stokLama: effectiveOldStok,
+            hppLama: liveModal,
+            qtyBaru: info.bungkus,
+            hargaBeliBaru,
+          });
+        }
 
         transaction.update(barangRefs[i], {
           stok: nextStok,
@@ -1055,11 +1186,14 @@ export async function koreksiHppResmiInDb(
       const liveModal = typeof data.hargaModal === 'number' ? data.hargaModal : 0;
       const liveNama = typeof data.nama === 'string' ? data.nama : '';
       const decodedLive = decodeKeteranganAndTags(data.keterangan, data.tags);
-      const effectiveOldStok = decodedLive.eceranConfig
-        ? liveStok +
-          decodedLive.eceranConfig.sisaBatang /
-            decodedLive.eceranConfig.isiPerBungkus
-        : liveStok;
+      const isTimbang = Boolean(decodedLive.timbangConfig);
+      const effectiveOldStok = isTimbang
+        ? liveStok / TIMBANG_GRAM_PER_KG
+        : decodedLive.eceranConfig
+          ? liveStok +
+            decodedLive.eceranConfig.sisaBatang /
+              decodedLive.eceranConfig.isiPerBungkus
+          : liveStok;
 
       let qtyMasuk = 0;
       let stokSesudah = liveStok;
@@ -1071,7 +1205,11 @@ export async function koreksiHppResmiInDb(
           params.qtyUnit < 1 ||
           params.qtyUnit > BARANG_STOK_MAX
         ) {
-          throw new Error('Jumlah barang masuk harus bilangan bulat minimal 1.');
+          throw new Error(
+            isTimbang
+              ? 'Berat barang masuk harus minimal 1 gram.'
+              : 'Jumlah barang masuk harus bilangan bulat minimal 1.'
+          );
         }
         qtyMasuk = params.qtyUnit;
         stokSesudah = liveStok + qtyMasuk;
@@ -1081,7 +1219,7 @@ export async function koreksiHppResmiInDb(
         hppBaru = hitungWac({
           stokLama: effectiveOldStok,
           hppLama: liveModal,
-          qtyBaru: qtyMasuk,
+          qtyBaru: isTimbang ? qtyMasuk / TIMBANG_GRAM_PER_KG : qtyMasuk,
           hargaBeliBaru: params.hargaBeliBaru,
         });
       } else if (params.mode === 'rata_rata_seimbang') {
@@ -1100,16 +1238,18 @@ export async function koreksiHppResmiInDb(
           params.qtyUnit > liveStok
         ) {
           throw new Error(
-            `Porsi stok harga baru harus antara 1 sampai ${liveStok} bungkus.`
+            isTimbang
+              ? `Porsi berat harga baru harus antara 1 gram sampai ${formatBeratGram(liveStok)}.`
+              : `Porsi stok harga baru harus antara 1 sampai ${liveStok} bungkus.`
           );
         }
         qtyMasuk = 0;
         stokSesudah = liveStok;
         const porsiLama = liveStok - params.qtyUnit;
         hppBaru = hitungWac({
-          stokLama: porsiLama,
+          stokLama: isTimbang ? porsiLama / TIMBANG_GRAM_PER_KG : porsiLama,
           hppLama: liveModal,
-          qtyBaru: params.qtyUnit,
+          qtyBaru: isTimbang ? params.qtyUnit / TIMBANG_GRAM_PER_KG : params.qtyUnit,
           hargaBeliBaru: params.hargaBeliBaru,
         });
       }
@@ -1158,8 +1298,10 @@ export async function koreksiHppResmiInDb(
         error.message.includes('tidak valid') ||
         error.message.includes('wajib diisi') ||
         error.message.includes('bilangan bulat') ||
+        error.message.includes('minimal 1 gram') ||
         error.message.includes('melebihi batas') ||
         error.message.includes('Porsi stok') ||
+        error.message.includes('Porsi berat') ||
         error.message.includes('Mode porsi'))
     ) {
       throw error;
@@ -1180,7 +1322,8 @@ export async function createBarangInDb(
     data.tags,
     BARANG_KETERANGAN_MAX_LENGTH,
     data.batasAlert,
-    data.eceranConfig ?? null
+    data.eceranConfig ?? null,
+    data.timbangConfig ?? null
   );
   if (encodedKeterangan.worstCaseTooLong) {
     throw new Error(
@@ -1232,7 +1375,8 @@ export async function updateBarangInDb(
     data.tags,
     BARANG_KETERANGAN_MAX_LENGTH,
     data.batasAlert,
-    data.eceranConfig ?? null
+    data.eceranConfig ?? null,
+    data.timbangConfig ?? null
   );
   if (encodedKeterangan.worstCaseTooLong) {
     throw new Error(
@@ -1264,10 +1408,10 @@ export async function updateBarangBatasAlertInDb(
     (!Number.isFinite(batasAlert) ||
       !Number.isInteger(batasAlert) ||
       batasAlert < MIN_PRODUCT_ALERT_THRESHOLD ||
-      batasAlert > MAX_LOW_STOCK_THRESHOLD)
+      batasAlert > MAX_TIMBANG_ALERT_GRAM)
   ) {
     throw new Error(
-      `Batas alert produk harus bilangan bulat antara ${MIN_PRODUCT_ALERT_THRESHOLD} sampai ${MAX_LOW_STOCK_THRESHOLD} unit.`
+      `Batas alert produk harus bilangan bulat minimal ${MIN_PRODUCT_ALERT_THRESHOLD}.`
     );
   }
 
@@ -1282,12 +1426,23 @@ export async function updateBarangBatasAlertInDb(
       }
       const liveData = snap.data();
       const decoded = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
+      const maxAllowed = decoded.timbangConfig
+        ? MAX_TIMBANG_ALERT_GRAM
+        : MAX_LOW_STOCK_THRESHOLD;
+      if (batasAlert !== null && batasAlert > maxAllowed) {
+        throw new Error(
+          decoded.timbangConfig
+            ? `Batas alert produk timbangan maksimal ${Math.round(MAX_TIMBANG_ALERT_GRAM / TIMBANG_GRAM_PER_KG)} kg.`
+            : `Batas alert produk harus bilangan bulat antara ${MIN_PRODUCT_ALERT_THRESHOLD} sampai ${MAX_LOW_STOCK_THRESHOLD} unit.`
+        );
+      }
       const encoded = encodeKeteranganWithTags(
         decoded.keterangan,
         decoded.tags,
         BARANG_KETERANGAN_MAX_LENGTH,
         batasAlert,
-        decoded.eceranConfig
+        decoded.eceranConfig,
+        decoded.timbangConfig
       );
       if (encoded.worstCaseTooLong) {
         throw new Error(
@@ -1331,6 +1486,7 @@ export async function recordSalesBatchInDb(
 ): Promise<{
   countJenis: number;
   totalUnits: number;
+  totalGram: number;
   singleNama?: string;
   singleSatuanLabel?: string;
 }> {
@@ -1341,11 +1497,27 @@ export async function recordSalesBatchInDb(
   >();
 
   for (const entry of entries) {
-    if (entry.jumlah <= 0 || !Number.isInteger(entry.jumlah)) {
+    const satuan: SaleSatuanType =
+      entry.satuan === 'batang' ||
+      entry.satuan === 'kg' ||
+      entry.satuan === 'ons' ||
+      entry.satuan === 'gram'
+        ? entry.satuan
+        : 'bungkus';
+
+    if (isWeightUnit(satuan)) {
+      if (!Number.isFinite(entry.jumlah) || entry.jumlah <= 0) {
+        throw new Error('Berat timbangan terjual tidak valid.');
+      }
+      const gram = toGramFromWeightUnit(entry.jumlah, satuan);
+      if (gram < 1 || gram > BARANG_STOK_MAX) {
+        throw new Error('Berat timbangan minimal 1 gram.');
+      }
+    } else if (entry.jumlah <= 0 || !Number.isInteger(entry.jumlah)) {
       throw new Error('Jumlah terjual tidak valid.');
     }
+
     const existing = groupedEntries.get(entry.barangId) ?? [];
-    const satuan: SaleSatuanType = entry.satuan === 'batang' ? 'batang' : 'bungkus';
     existing.push({ jumlah: entry.jumlah, satuan });
     groupedEntries.set(entry.barangId, existing);
   }
@@ -1363,7 +1535,19 @@ export async function recordSalesBatchInDb(
     if (!target) {
       throw new Error('Stok barang tidak mencukupi.');
     }
-    if (target.eceranConfig) {
+    if (target.timbangConfig) {
+      const neededGram = entryList.reduce(
+        (sum, e) =>
+          sum +
+          (isWeightUnit(e.satuan)
+            ? toGramFromWeightUnit(e.jumlah, e.satuan)
+            : Math.round(e.jumlah * TIMBANG_GRAM_PER_KG)),
+        0
+      );
+      if (neededGram < 1 || neededGram > target.stok) {
+        throw new Error('Stok barang tidak mencukupi.');
+      }
+    } else if (target.eceranConfig) {
       const isi = target.eceranConfig.isiPerBungkus;
       const neededBatang = entryList.reduce(
         (sum, e) => sum + (e.satuan === 'batang' ? e.jumlah : e.jumlah * isi),
@@ -1394,6 +1578,7 @@ export async function recordSalesBatchInDb(
       );
 
       let totalUnits = 0;
+      let totalGram = 0;
       let singleNama: string | undefined;
       let singleSatuanLabel: string | undefined;
       let countJenis = 0;
@@ -1414,13 +1599,81 @@ export async function recordSalesBatchInDb(
           typeof liveData.hargaJual === 'number' ? liveData.hargaJual : 0;
         const decodedLive = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
         const eceranCfg = decodedLive.eceranConfig;
+        const timbangCfg = decodedLive.timbangConfig;
 
         countJenis += 1;
         if (countJenis === 1) {
           singleNama = liveNama;
         }
 
-        if (eceranCfg) {
+        if (timbangCfg) {
+          const totalGramNeeded = entryList.reduce(
+            (sum, e) =>
+              sum +
+              (isWeightUnit(e.satuan)
+                ? toGramFromWeightUnit(e.jumlah, e.satuan)
+                : Math.round(e.jumlah * TIMBANG_GRAM_PER_KG)),
+            0
+          );
+          if (totalGramNeeded < 1) {
+            throw new Error('Berat timbangan minimal 1 gram.');
+          }
+          if (totalGramNeeded > liveStok) {
+            throw new Error(
+              `Stok "${liveNama || 'terpilih'}" tidak mencukupi (tersisa ${formatBeratGram(liveStok)}).`
+            );
+          }
+
+          transaction.update(barangRefs[i], {
+            stok: liveStok - totalGramNeeded,
+            updatedAt: serverTimestamp(),
+          });
+
+          for (const entry of entryList) {
+            const weightUnit = isWeightUnit(entry.satuan) ? entry.satuan : 'kg';
+            const calc = hitungPenjualanItem({
+              hargaModal: liveModal,
+              hargaJual: liveJual,
+              qty: entry.jumlah,
+              satuan: weightUnit,
+              timbangConfig: timbangCfg,
+            });
+            if (calc.qtyBatang < 1) {
+              throw new Error('Berat timbangan minimal 1 gram.');
+            }
+            totalGram += calc.qtyBatang;
+            if (countJenis === 1 && entryList.length === 1) {
+              singleSatuanLabel = formatBeratGram(calc.qtyBatang);
+            }
+
+            const saleId = generateRecordId();
+            const saleRef = doc(db, PENJUALAN_COLLECTION, saleId);
+            const saleCatatan = encodeSaleCatatanWithMeta(
+              safeCatatan,
+              {
+                unit: calc.satuan,
+                qtyBatang: calc.qtyBatang,
+                isiPerBungkus: 0,
+                qtyInput: calc.qtyInput,
+              },
+              PENJUALAN_CATATAN_MAX_LENGTH
+            );
+
+            transaction.set(saleRef, {
+              ownerId: uid,
+              barangId: snap.id,
+              namaBarang: liveNama.slice(0, BARANG_NAMA_MAX_LENGTH),
+              hargaModal: liveModal,
+              hargaJual: liveJual,
+              jumlah: calc.qtyBatang,
+              totalPenjualan: calc.totalPenjualan,
+              totalKeuntungan: calc.totalKeuntungan,
+              catatan: saleCatatan,
+              tanggal: safeTanggal,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } else if (eceranCfg) {
           const isi = eceranCfg.isiPerBungkus;
           const liveTotalBatang = liveStok * isi + eceranCfg.sisaBatang;
           const totalBatangNeeded = entryList.reduce(
@@ -1446,7 +1699,8 @@ export async function recordSalesBatchInDb(
             {
               ...eceranCfg,
               sisaBatang: nextSisaBatang,
-            }
+            },
+            null
           );
           if (encodedKet.tooLong) {
             throw new Error(
@@ -1508,6 +1762,11 @@ export async function recordSalesBatchInDb(
             });
           }
         } else {
+          if (entryList.some((e) => isWeightUnit(e.satuan))) {
+            throw new Error(
+              `Produk "${liveNama || 'terpilih'}" bukan produk timbangan.`
+            );
+          }
           const totalJumlah = entryList.reduce((sum, e) => sum + e.jumlah, 0);
           if (totalJumlah > liveStok) {
             throw new Error(
@@ -1540,14 +1799,17 @@ export async function recordSalesBatchInDb(
         }
       }
 
-      return { countJenis, totalUnits, singleNama, singleSatuanLabel };
+      return { countJenis, totalUnits, totalGram, singleNama, singleSatuanLabel };
     });
   } catch (error) {
     if (
       error instanceof Error &&
       (error.message.includes('Stok barang') ||
+        error.message.includes('tidak mencukupi') ||
         error.message.includes('tidak lagi tersedia') ||
         error.message.includes('tidak valid') ||
+        error.message.includes('Berat timbangan') ||
+        error.message.includes('bukan produk timbangan') ||
         error.message.includes('Gabungan keterangan'))
     ) {
       throw error;
@@ -1616,7 +1878,8 @@ export async function cancelSaleBatchInDb(
               {
                 ...eceranCfg,
                 sisaBatang: nextSisaBatang,
-              }
+              },
+              null
             );
             if (!encodedKet.tooLong) {
               transaction.update(barangRef, {
@@ -1631,7 +1894,11 @@ export async function cancelSaleBatchInDb(
               });
             }
           } else {
-            const restoredStok = Math.min(BARANG_STOK_MAX, liveStok + liveSaleJumlah);
+            const qtyToRestore =
+              decodedBarang.timbangConfig && saleMeta && isWeightUnit(saleMeta.unit)
+                ? saleMeta.qtyBatang
+                : liveSaleJumlah;
+            const restoredStok = Math.min(BARANG_STOK_MAX, liveStok + qtyToRestore);
             transaction.update(barangRef, {
               stok: restoredStok,
               updatedAt: serverTimestamp(),
@@ -2229,4 +2496,201 @@ export async function saveLowStockThresholdInDb(
     );
   }
 }
+
+export function subscribeSusutStok(
+  uid: string,
+  onData: (logs: SusutStokItem[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, SUSUT_STOK_COLLECTION),
+    where('ownerId', '==', uid),
+    limit(500)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapped: Array<SusutStokItem & { _createdMs: number }> = snapshot.docs.map(
+        (docSnap) => {
+          const data = docSnap.data();
+          const jenisSusut: SusutJenis =
+            data.jenisSusut === 'susut_timbang' || data.jenisSusut === 'rusak'
+              ? data.jenisSusut
+              : 'ikan_mati';
+          return {
+            id: docSnap.id,
+            barangId: typeof data.barangId === 'string' ? data.barangId : '',
+            namaBarang: typeof data.namaBarang === 'string' ? data.namaBarang : '',
+            beratGram: typeof data.beratGram === 'number' ? data.beratGram : 0,
+            hppPerKg: typeof data.hppPerKg === 'number' ? data.hppPerKg : 0,
+            estimasiKerugian:
+              typeof data.estimasiKerugian === 'number' ? data.estimasiKerugian : 0,
+            jenisSusut,
+            alasan: typeof data.alasan === 'string' ? data.alasan : '',
+            tanggal: typeof data.tanggal === 'string' ? data.tanggal : '',
+            createdAtIso: timestampToIso(data.createdAt),
+            _createdMs: timestampToMillis(data.createdAt),
+          };
+        }
+      );
+
+      mapped.sort(
+        (a, b) =>
+          b.tanggal.localeCompare(a.tanggal) || b._createdMs - a._createdMs
+      );
+      onData(mapped.map(({ _createdMs: _unused, ...item }) => item));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, SUSUT_STOK_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function createSusutStokInDb(
+  uid: string,
+  input: CreateSusutStokInput
+): Promise<{
+  namaBarang: string;
+  beratGram: number;
+  estimasiKerugian: number;
+  sisaStokGram: number;
+}> {
+  if (!input.barangId) {
+    throw new Error('Pilih produk terlebih dahulu.');
+  }
+  if (
+    !Number.isInteger(input.beratGram) ||
+    input.beratGram < 1 ||
+    input.beratGram > BARANG_STOK_MAX
+  ) {
+    throw new Error('Berat penyusutan harus minimal 1 gram.');
+  }
+  if (
+    input.jenisSusut !== 'ikan_mati' &&
+    input.jenisSusut !== 'susut_timbang' &&
+    input.jenisSusut !== 'rusak'
+  ) {
+    throw new Error('Jenis penyusutan tidak valid.');
+  }
+  const safeTanggal = input.tanggal.trim().slice(0, 40);
+  if (safeTanggal.length < 10) {
+    throw new Error('Tanggal penyusutan tidak valid.');
+  }
+  const safeAlasan = input.alasan.trim().slice(0, SUSUT_ALASAN_MAX_LENGTH);
+
+  const barangRef = doc(db, BARANG_COLLECTION, input.barangId);
+  const susutId = generateRecordId();
+  const susutRef = doc(db, SUSUT_STOK_COLLECTION, susutId);
+
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const barangSnap = await transaction.get(barangRef);
+      if (!barangSnap.exists()) {
+        throw new Error('Barang tidak ditemukan di database.');
+      }
+
+      const liveData = barangSnap.data();
+      const liveStok = typeof liveData.stok === 'number' ? liveData.stok : 0;
+      const liveModal =
+        typeof liveData.hargaModal === 'number' ? liveData.hargaModal : 0;
+      const liveNama = typeof liveData.nama === 'string' ? liveData.nama : '';
+      const decodedLive = decodeKeteranganAndTags(liveData.keterangan, liveData.tags);
+
+      if (!decodedLive.timbangConfig) {
+        throw new Error('Catatan susut berat hanya untuk produk sistem timbangan.');
+      }
+      if (input.beratGram > liveStok) {
+        throw new Error(
+          `Stok "${liveNama || 'terpilih'}" tidak mencukupi untuk dikurangi (tersisa ${formatBeratGram(liveStok)}).`
+        );
+      }
+
+      const nextStok = liveStok - input.beratGram;
+      const estimasiKerugian = Math.round(
+        (input.beratGram / TIMBANG_GRAM_PER_KG) * liveModal
+      );
+
+      transaction.update(barangRef, {
+        stok: nextStok,
+        updatedAt: serverTimestamp(),
+      });
+
+      transaction.set(susutRef, {
+        ownerId: uid,
+        barangId: barangSnap.id,
+        namaBarang: liveNama.slice(0, BARANG_NAMA_MAX_LENGTH),
+        beratGram: input.beratGram,
+        hppPerKg: liveModal,
+        estimasiKerugian,
+        jenisSusut: input.jenisSusut,
+        alasan: safeAlasan,
+        tanggal: safeTanggal,
+        createdAt: serverTimestamp(),
+      });
+
+      return {
+        namaBarang: liveNama,
+        beratGram: input.beratGram,
+        estimasiKerugian,
+        sisaStokGram: nextStok,
+      };
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('tidak ditemukan') ||
+        error.message.includes('tidak valid') ||
+        error.message.includes('Berat penyusutan') ||
+        error.message.includes('tidak mencukupi') ||
+        error.message.includes('sistem timbangan'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `${SUSUT_STOK_COLLECTION}/${susutId}`);
+  }
+}
+
+export async function deleteSusutStokInDb(susutId: string): Promise<void> {
+  const susutRef = doc(db, SUSUT_STOK_COLLECTION, susutId);
+
+  try {
+    await runTransaction(db, async (transaction) => {
+      const susutSnap = await transaction.get(susutRef);
+      if (!susutSnap.exists()) {
+        throw new Error('Catatan penyusutan sudah dihapus sebelumnya.');
+      }
+
+      const data = susutSnap.data();
+      const barangId = typeof data.barangId === 'string' ? data.barangId : '';
+      const beratGram = typeof data.beratGram === 'number' ? data.beratGram : 0;
+
+      if (barangId && beratGram > 0) {
+        const barangRef = doc(db, BARANG_COLLECTION, barangId);
+        const barangSnap = await transaction.get(barangRef);
+        if (barangSnap.exists()) {
+          const liveStok =
+            typeof barangSnap.data().stok === 'number' ? barangSnap.data().stok : 0;
+          const nextStok = Math.min(BARANG_STOK_MAX, liveStok + Math.round(beratGram));
+          transaction.update(barangRef, {
+            stok: nextStok,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      transaction.delete(susutRef);
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('sudah dihapus')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.DELETE, `${SUSUT_STOK_COLLECTION}/${susutId}`);
+  }
+}
+
 

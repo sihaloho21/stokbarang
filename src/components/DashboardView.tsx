@@ -14,6 +14,7 @@ import {
   MIN_LOW_STOCK_THRESHOLD,
   PenjualanItem,
   formatAngka,
+  formatBeratGram,
   formatRupiah,
   formatStokRokokDisplay,
   getBarangLowStockStatus,
@@ -279,9 +280,11 @@ export function DashboardView({
               <tbody className="divide-y divide-slate-100">
                 {previewAlertItems.map((item) => {
                   const status = getBarangLowStockStatus(item, lowStockSummary.threshold);
+                  const isTimbang = Boolean(item.timbangConfig);
                   const effectiveThreshold = getEffectiveLowStockThreshold(
                     item.batasAlert,
-                    lowStockSummary.threshold
+                    lowStockSummary.threshold,
+                    isTimbang
                   );
                   const isHabis = status === 'habis';
                   return (
@@ -312,9 +315,10 @@ export function DashboardView({
                         <div className="mt-0.5 text-[11px] text-slate-500">
                           {item.batasAlert !== null ? 'Batas khusus: ' : 'Default: '}
                           <span className="font-mono tabular-nums">
-                            {formatAngka(effectiveThreshold)}
-                          </span>{' '}
-                          {item.eceranConfig ? 'bks' : 'unit'}
+                            {isTimbang
+                              ? formatBeratGram(effectiveThreshold)
+                              : `${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bks' : 'unit'}`}
+                          </span>
                         </div>
                       </td>
                       <td
@@ -322,12 +326,13 @@ export function DashboardView({
                           isHabis ? 'text-red-700' : 'text-amber-700'
                         }`}
                       >
-                        {item.eceranConfig
+                        {isTimbang || item.eceranConfig
                           ? formatStokRokokDisplay(item)
                           : `${formatAngka(item.stok)} unit`}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
                         {formatRupiah(item.hargaModal)}
+                        {isTimbang ? '/kg' : ''}
                       </td>
                       <td className="px-5 py-2.5 text-right">
                         <button
@@ -425,9 +430,17 @@ export function DashboardView({
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <p className="text-xs font-medium text-slate-500">Total Seluruh Stok</p>
             <p className="mt-2 font-mono text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
-              {formatAngka(ringkasan.totalSeluruhStok)}
+              {ringkasan.totalSeluruhStok === 0 && ringkasan.totalGramTimbang > 0
+                ? formatBeratGram(ringkasan.totalGramTimbang)
+                : formatAngka(ringkasan.totalSeluruhStok)}
             </p>
-            <p className="mt-1.5 text-xs text-slate-500">Jumlah unit stok tersedia</p>
+            <p className="mt-1.5 text-xs text-slate-500">
+              {ringkasan.totalSeluruhStok === 0 && ringkasan.totalGramTimbang > 0
+                ? `Total berat ${formatAngka(ringkasan.totalJenisTimbang)} produk timbangan`
+                : ringkasan.totalGramTimbang > 0
+                  ? `+ ${formatBeratGram(ringkasan.totalGramTimbang)} (${formatAngka(ringkasan.totalJenisTimbang)} timbangan)`
+                  : 'Jumlah unit stok tersedia'}
+            </p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5">
@@ -483,14 +496,27 @@ export function DashboardView({
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <p className="text-xs font-medium text-slate-500">Total Barang Terjual</p>
             <p className="mt-2 font-mono text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
-              {formatAngka(ringkasanPenjualan.totalUnitTerjual)}
+              {ringkasanPenjualan.totalUnitTerjual === 0 &&
+              ringkasanPenjualan.totalGramTerjual > 0
+                ? formatBeratGram(ringkasanPenjualan.totalGramTerjual)
+                : formatAngka(ringkasanPenjualan.totalUnitTerjual)}
             </p>
+            {ringkasanPenjualan.totalUnitTerjual > 0 &&
+              ringkasanPenjualan.totalGramTerjual > 0 && (
+                <p className="mt-0.5 font-mono text-xs font-medium text-emerald-700 tabular-nums">
+                  + {formatBeratGram(ringkasanPenjualan.totalGramTerjual)}
+                </p>
+              )}
             <p className="mt-1.5 text-xs text-slate-500">
               Hari ini:{' '}
               <span className="font-mono font-medium text-slate-700 tabular-nums">
-                {formatAngka(ringkasanPenjualan.unitTerjualHariIni)}
-              </span>{' '}
-              unit
+                {ringkasanPenjualan.unitTerjualHariIni > 0 &&
+                ringkasanPenjualan.gramTerjualHariIni > 0
+                  ? `${formatAngka(ringkasanPenjualan.unitTerjualHariIni)} unit + ${formatBeratGram(ringkasanPenjualan.gramTerjualHariIni)}`
+                  : ringkasanPenjualan.gramTerjualHariIni > 0
+                    ? formatBeratGram(ringkasanPenjualan.gramTerjualHariIni)
+                    : `${formatAngka(ringkasanPenjualan.unitTerjualHariIni)} unit`}
+              </span>
             </p>
           </div>
 
@@ -640,8 +666,9 @@ export function DashboardView({
                           <div className="text-[11px] font-sans text-slate-400">
                             Batas:{' '}
                             <span className="font-mono tabular-nums">
-                              {formatAngka(item.batasAlert)}
-                              {item.eceranConfig ? ' bks' : ''}
+                              {item.timbangConfig
+                                ? formatBeratGram(item.batasAlert)
+                                : `${formatAngka(item.batasAlert)}${item.eceranConfig ? ' bks' : ''}`}
                             </span>
                           </div>
                         )}
@@ -656,6 +683,7 @@ export function DashboardView({
                         }`}
                       >
                         {formatRupiah(selisih)}
+                        {item.timbangConfig ? '/kg' : ''}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
                         {formatRupiah(nilaiModal)}

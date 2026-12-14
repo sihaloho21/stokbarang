@@ -1,9 +1,11 @@
 import { History, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  BarangItem,
   JejakWacItem,
   JejakWacSumber,
   formatAngka,
+  formatBeratGram,
   formatRupiah,
   formatTanggalJam,
 } from '../types/inventory';
@@ -11,6 +13,7 @@ import {
 interface JejakWacModalProps {
   isOpen: boolean;
   logs: JejakWacItem[];
+  items?: BarangItem[];
   onClose: () => void;
 }
 
@@ -20,9 +23,22 @@ function formatSumberLabel(sumber: JejakWacSumber): string {
   return 'Koreksi Resmi';
 }
 
-export function JejakWacModal({ isOpen, logs, onClose }: JejakWacModalProps) {
+export function JejakWacModal({
+  isOpen,
+  logs,
+  items = [],
+  onClose,
+}: JejakWacModalProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterSumber, setFilterSumber] = useState<'semua' | JejakWacSumber>('semua');
+
+  const timbangItemIdSet = useMemo(
+    () =>
+      new Set(
+        items.filter((item) => Boolean(item.timbangConfig)).map((item) => item.id)
+      ),
+    [items]
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -166,41 +182,63 @@ export function JejakWacModal({ isOpen, logs, onClose }: JejakWacModalProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums whitespace-nowrap">
-                        {formatTanggalJam(log.createdAtIso)}
-                      </td>
-                      <td className="px-3 py-3 font-medium text-slate-900">
-                        {log.namaBarang}
-                      </td>
-                      <td className="px-3 py-3 font-medium text-slate-700 whitespace-nowrap">
-                        {formatSumberLabel(log.sumber)}
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                        {formatRupiah(log.hargaBeliBaru)}
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        <span className="text-slate-500">
-                          {formatRupiah(log.hppSebelumnya)}
-                        </span>{' '}
-                        <span aria-hidden="true">→</span>{' '}
-                        <span className="font-semibold text-emerald-700">
-                          {formatRupiah(log.hppBaru)}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                        {formatAngka(log.stokSebelumnya)} →{' '}
-                        <span className="font-semibold text-slate-900">
-                          {formatAngka(log.stokSesudah)}
-                        </span>
-                        {log.qtyMasuk > 0 ? ` (+${formatAngka(log.qtyMasuk)})` : ''}
-                      </td>
-                      <td className="max-w-[240px] px-4 py-3 text-slate-600">
-                        {log.alasan || '—'}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredLogs.map((log) => {
+                    const isTimbang = timbangItemIdSet.has(log.barangId);
+                    return (
+                      <tr key={log.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                          {formatTanggalJam(log.createdAtIso)}
+                        </td>
+                        <td className="px-3 py-3 font-medium text-slate-900">
+                          {log.namaBarang}
+                        </td>
+                        <td className="px-3 py-3 font-medium text-slate-700 whitespace-nowrap">
+                          {formatSumberLabel(log.sumber)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                          {formatRupiah(log.hargaBeliBaru)}
+                          {isTimbang && (
+                            <span className="font-sans text-[10px] text-slate-400">
+                              /kg
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <span className="text-slate-500">
+                            {formatRupiah(log.hppSebelumnya)}
+                          </span>{' '}
+                          <span aria-hidden="true">→</span>{' '}
+                          <span className="font-semibold text-emerald-700">
+                            {formatRupiah(log.hppBaru)}
+                            {isTimbang && (
+                              <span className="font-sans text-[10px] font-normal text-slate-500">
+                                /kg
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                          {isTimbang
+                            ? formatBeratGram(log.stokSebelumnya)
+                            : formatAngka(log.stokSebelumnya)}{' '}
+                          →{' '}
+                          <span className="font-semibold text-slate-900">
+                            {isTimbang
+                              ? formatBeratGram(log.stokSesudah)
+                              : formatAngka(log.stokSesudah)}
+                          </span>
+                          {log.qtyMasuk > 0
+                            ? isTimbang
+                              ? ` (+${formatBeratGram(log.qtyMasuk)})`
+                              : ` (+${formatAngka(log.qtyMasuk)})`
+                            : ''}
+                        </td>
+                        <td className="max-w-[240px] px-4 py-3 text-slate-600">
+                          {log.alasan || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

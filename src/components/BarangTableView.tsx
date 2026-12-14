@@ -11,6 +11,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  Scale,
   Search,
   Settings2,
   ShieldCheck,
@@ -23,13 +24,18 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarangItem,
   CreateDraftBelanjaItemPayload,
+  CreateSusutStokInput,
   DraftBelanja,
   DraftBelanjaItem,
   JejakWacItem,
   MAX_LOW_STOCK_THRESHOLD,
+  MAX_TIMBANG_ALERT_GRAM,
   MIN_LOW_STOCK_THRESHOLD,
   MIN_PRODUCT_ALERT_THRESHOLD,
+  SusutStokItem,
+  TIMBANG_GRAM_PER_KG,
   formatAngka,
+  formatBeratGram,
   formatEceranRateSummary,
   formatRupiah,
   formatStokRokokDisplay,
@@ -40,16 +46,19 @@ import {
   getTotalBatang,
   hitungPeringatanStok,
   hitungSelisihHarga,
+  parseBeratDesimal,
 } from '../types/inventory';
 import { BelanjaGrosirModal } from './BelanjaGrosirModal';
 import { DraftBelanjaModal } from './DraftBelanjaModal';
 import { JejakWacModal } from './JejakWacModal';
+import { SusutIkanModal } from './SusutIkanModal';
 
 interface BarangTableViewProps {
   uid: string;
   items: BarangItem[];
   drafts: DraftBelanja[];
   wacLogs: JejakWacItem[];
+  susutLogs?: SusutStokItem[];
   lowStockThreshold: number;
   stockAlertOnly: boolean;
   isUpdatingThreshold?: boolean;
@@ -82,6 +91,8 @@ interface BarangTableViewProps {
     draftItems: DraftBelanjaItem[]
   ) => Promise<boolean>;
   onDeleteDraftBelanja: (draftId: string) => Promise<boolean>;
+  onCreateSusut?: (input: CreateSusutStokInput) => Promise<void>;
+  onDeleteSusut?: (susutId: string) => Promise<void>;
 }
 
 const UNTAGGED_FILTER = '__untagged__';
@@ -117,6 +128,7 @@ export function BarangTableView({
   items,
   drafts,
   wacLogs,
+  susutLogs = [],
   lowStockThreshold,
   stockAlertOnly,
   isUpdatingThreshold = false,
@@ -135,11 +147,15 @@ export function BarangTableView({
   onUpdateDraftBelanja,
   onApproveDraftBelanja,
   onDeleteDraftBelanja,
+  onCreateSusut,
+  onDeleteSusut,
 }: BarangTableViewProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [isBelanjaModalOpen, setIsBelanjaModalOpen] = useState(false);
   const [isJejakWacOpen, setIsJejakWacOpen] = useState(false);
+  const [isSusutModalOpen, setIsSusutModalOpen] = useState(false);
+  const [susutInitialBarangId, setSusutInitialBarangId] = useState<string | null>(null);
   const [draftTab, setDraftTab] = useState<'draft' | 'selesai'>('draft');
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [isEditingThreshold, setIsEditingThreshold] = useState(false);
@@ -151,6 +167,11 @@ export function BarangTableView({
   const [savingItemAlertId, setSavingItemAlertId] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const selectAllRef = useRef<HTMLInputElement | null>(null);
+
+  const hasTimbangItems = useMemo(
+    () => items.some((item) => Boolean(item.timbangConfig)),
+    [items]
+  );
 
   useEffect(() => {
     if (!isEditingThreshold) {
@@ -387,19 +408,35 @@ export function BarangTableView({
     const trimmed = itemAlertInput.trim();
     let nextValue: number | null = null;
     if (trimmed !== '') {
-      const parsed = Number(trimmed);
-      if (
-        !Number.isFinite(parsed) ||
-        !Number.isInteger(parsed) ||
-        parsed < MIN_PRODUCT_ALERT_THRESHOLD ||
-        parsed > MAX_LOW_STOCK_THRESHOLD
-      ) {
-        setItemAlertError(
-          `Isi ${MIN_PRODUCT_ALERT_THRESHOLD}–${formatAngka(MAX_LOW_STOCK_THRESHOLD)} atau kosongkan.`
-        );
-        return;
+      if (item.timbangConfig) {
+        const parsedKg = parseBeratDesimal(trimmed);
+        if (parsedKg === null || !Number.isFinite(parsedKg) || parsedKg < 0) {
+          setItemAlertError('Isi batas dalam kg (mis. 2,5) atau kosongkan.');
+          return;
+        }
+        const gram = Math.round(parsedKg * TIMBANG_GRAM_PER_KG);
+        if (gram > MAX_TIMBANG_ALERT_GRAM) {
+          setItemAlertError(
+            `Maksimal ${formatAngka(Math.round(MAX_TIMBANG_ALERT_GRAM / TIMBANG_GRAM_PER_KG))} kg.`
+          );
+          return;
+        }
+        nextValue = gram;
+      } else {
+        const parsed = Number(trimmed);
+        if (
+          !Number.isFinite(parsed) ||
+          !Number.isInteger(parsed) ||
+          parsed < MIN_PRODUCT_ALERT_THRESHOLD ||
+          parsed > MAX_LOW_STOCK_THRESHOLD
+        ) {
+          setItemAlertError(
+            `Isi ${MIN_PRODUCT_ALERT_THRESHOLD}–${formatAngka(MAX_LOW_STOCK_THRESHOLD)} atau kosongkan.`
+          );
+          return;
+        }
+        nextValue = parsed;
       }
-      nextValue = parsed;
     }
 
     setItemAlertError(null);
@@ -717,10 +754,6 @@ export function BarangTableView({
                           {formatAngka(draft.itemCount)} barang
                         </span>
                         <span aria-hidden="true"> · </span>
-                        <span className="font-mono text-slate-700 tabular-nums">
-                          {formatAngka(draft.totalBungkus)} bungkus
-                        </span>
-                        <span aria-hidden="true"> · </span>
                         Modal:{' '}
                         <span className="font-mono font-medium text-slate-800 tabular-nums">
                           {formatRupiah(draft.totalBelanjaModal)}
@@ -778,7 +811,21 @@ export function BarangTableView({
             </p>
           </div>
 
-          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+            {hasTimbangItems && onCreateSusut && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSusutInitialBarangId(null);
+                  setIsSusutModalOpen(true);
+                }}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
+              >
+                <Scale className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Ikan Mati / Susut ({formatAngka(susutLogs.length)})</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsJejakWacOpen(true)}
@@ -1136,10 +1183,12 @@ export function BarangTableView({
                 {filteredItems.map((item, index) => {
                   const selisih = hitungSelisihHarga(item.hargaJual, item.hargaModal);
                   const isSelected = selectedIdSet.has(item.id);
+                  const isTimbang = Boolean(item.timbangConfig);
                   const stockStatus = getBarangLowStockStatus(item, lowStockThreshold);
                   const effectiveThreshold = getEffectiveLowStockThreshold(
                     item.batasAlert,
-                    lowStockThreshold
+                    lowStockThreshold,
+                    isTimbang
                   );
                   const hasCustomAlert = item.batasAlert !== null;
                   const isEditingThisAlert = editingItemAlertId === item.id;
@@ -1172,6 +1221,11 @@ export function BarangTableView({
                       </td>
                       <td className="px-3 py-3">
                         <div className="font-medium text-slate-900">{item.nama}</div>
+                        {isTimbang && (
+                          <div className="mt-0.5 text-[11px] font-medium text-sky-700">
+                            Timbang: kg / ons / gram
+                          </div>
+                        )}
                         {item.eceranConfig && (
                           <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
                             Ecer: {formatEceranRateSummary(item.eceranConfig)}
@@ -1209,9 +1263,19 @@ export function BarangTableView({
                       </td>
                       <td className="px-3 py-3 text-right font-mono whitespace-nowrap text-slate-700 tabular-nums">
                         {formatRupiah(item.hargaModal)}
+                        {isTimbang && (
+                          <span className="font-sans text-[11px] font-normal text-slate-400">
+                            /kg
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-right font-mono whitespace-nowrap text-slate-700 tabular-nums">
                         {formatRupiah(item.hargaJual)}
+                        {isTimbang && (
+                          <span className="font-sans text-[11px] font-normal text-slate-400">
+                            /kg
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-right">
                         <div
@@ -1225,6 +1289,11 @@ export function BarangTableView({
                         >
                           {formatStokRokokDisplay(item)}
                         </div>
+                        {isTimbang && item.stok >= 1000 && (
+                          <div className="mt-0.5 font-mono text-[11px] whitespace-nowrap text-slate-500 tabular-nums">
+                            {formatAngka(item.stok)} g
+                          </div>
+                        )}
                         {item.eceranConfig && (
                           <div className="mt-0.5 font-mono text-[11px] whitespace-nowrap text-slate-500 tabular-nums">
                             {formatAngka(getTotalBatang(item))} btg ·{' '}
@@ -1252,10 +1321,11 @@ export function BarangTableView({
                               >
                                 <div className="flex items-center justify-end gap-1">
                                   <input
-                                    type="number"
-                                    min={MIN_PRODUCT_ALERT_THRESHOLD}
-                                    max={MAX_LOW_STOCK_THRESHOLD}
-                                    step={1}
+                                    type={isTimbang ? 'text' : 'number'}
+                                    inputMode={isTimbang ? 'decimal' : 'numeric'}
+                                    min={isTimbang ? undefined : MIN_PRODUCT_ALERT_THRESHOLD}
+                                    max={isTimbang ? undefined : MAX_LOW_STOCK_THRESHOLD}
+                                    step={isTimbang ? undefined : 1}
                                     autoFocus
                                     disabled={isSavingThisAlert}
                                     value={itemAlertInput}
@@ -1263,8 +1333,12 @@ export function BarangTableView({
                                       setItemAlertInput(e.target.value);
                                       if (itemAlertError) setItemAlertError(null);
                                     }}
-                                    placeholder={String(lowStockThreshold)}
-                                    aria-label={`Batas alert stok ${item.nama}`}
+                                    placeholder={
+                                      isTimbang
+                                        ? `${lowStockThreshold} kg`
+                                        : String(lowStockThreshold)
+                                    }
+                                    aria-label={`Batas alert stok ${item.nama}${isTimbang ? ' (kg)' : ''}`}
                                     className="h-8 w-16 rounded border border-slate-300 bg-white px-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
                                   />
                                   <button
@@ -1310,14 +1384,22 @@ export function BarangTableView({
                                 onClick={() => {
                                   setEditingItemAlertId(item.id);
                                   setItemAlertInput(
-                                    item.batasAlert !== null ? String(item.batasAlert) : ''
+                                    item.batasAlert !== null
+                                      ? isTimbang
+                                        ? String(item.batasAlert / TIMBANG_GRAM_PER_KG)
+                                        : String(item.batasAlert)
+                                      : ''
                                   );
                                   setItemAlertError(null);
                                 }}
                                 title={
-                                  hasCustomAlert
-                                    ? `Batas alert khusus produk ini (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk ubah.`
-                                    : `Mengikuti batas default (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk set manual.`
+                                  isTimbang
+                                    ? hasCustomAlert
+                                      ? `Batas alert khusus produk ini (${formatBeratGram(effectiveThreshold)}). Klik untuk ubah (dalam kg).`
+                                      : `Mengikuti batas default (${formatBeratGram(effectiveThreshold)}). Klik untuk set manual dalam kg.`
+                                    : hasCustomAlert
+                                      ? `Batas alert khusus produk ini (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk ubah.`
+                                      : `Mengikuti batas default (${formatAngka(effectiveThreshold)} ${item.eceranConfig ? 'bungkus' : 'unit'}). Klik untuk set manual.`
                                 }
                                 className={`inline-flex min-h-[30px] items-center justify-end gap-1 rounded px-1.5 py-1 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-emerald-600 ${
                                   hasCustomAlert
@@ -1327,9 +1409,13 @@ export function BarangTableView({
                               >
                                 <Bell className="h-3 w-3 shrink-0" aria-hidden="true" />
                                 <span className="font-mono whitespace-nowrap tabular-nums">
-                                  {hasCustomAlert
-                                    ? `Batas: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`
-                                    : `Default: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`}
+                                  {isTimbang
+                                    ? hasCustomAlert
+                                      ? `Batas: ${formatBeratGram(effectiveThreshold)}`
+                                      : `Default: ${formatBeratGram(effectiveThreshold)}`
+                                    : hasCustomAlert
+                                      ? `Batas: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`
+                                      : `Default: ${formatAngka(effectiveThreshold)}${item.eceranConfig ? ' bks' : ''}`}
                                 </span>
                               </button>
                             )}
@@ -1346,6 +1432,11 @@ export function BarangTableView({
                         }`}
                       >
                         {formatRupiah(selisih)}
+                        {isTimbang && (
+                          <span className="font-sans text-[11px] font-normal text-slate-400">
+                            /kg
+                          </span>
+                        )}
                       </td>
                       <td
                         className="max-w-[150px] truncate px-3 py-3 text-slate-600"
@@ -1355,6 +1446,20 @@ export function BarangTableView({
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          {isTimbang && onCreateSusut && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSusutInitialBarangId(item.id);
+                                setIsSusutModalOpen(true);
+                              }}
+                              aria-label={`Catat ikan mati atau susut ${item.nama}`}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
+                            >
+                              <Scale className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Susut</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onOpenKoreksiHpp(item)}
@@ -1418,8 +1523,21 @@ export function BarangTableView({
         <JejakWacModal
           isOpen={isJejakWacOpen}
           logs={wacLogs}
+          items={items}
           onClose={() => setIsJejakWacOpen(false)}
         />
+
+        {onCreateSusut && onDeleteSusut && (
+          <SusutIkanModal
+            isOpen={isSusutModalOpen}
+            items={items}
+            susutLogs={susutLogs}
+            initialBarangId={susutInitialBarangId}
+            onClose={() => setIsSusutModalOpen(false)}
+            onCreateSusut={onCreateSusut}
+            onDeleteSusut={onDeleteSusut}
+          />
+        )}
       </section>
     </div>
   );

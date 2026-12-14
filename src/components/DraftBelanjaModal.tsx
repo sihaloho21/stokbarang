@@ -15,13 +15,17 @@ import {
   DraftBelanjaItem,
   SLOP_MULTIPLIER,
   SatuanBelanja,
+  TIMBANG_GRAM_PER_KG,
   formatAngka,
+  formatAngkaDesimal,
+  formatBeratGram,
   formatRupiah,
   formatStokRokokDisplay,
   formatTanggalJam,
   getEffectiveStokBungkus,
   getTotalBatang,
   hitungWac,
+  parseBeratDesimal,
 } from '../types/inventory';
 
 interface DraftBelanjaModalProps {
@@ -52,6 +56,7 @@ interface EditableRow {
 }
 
 const MAX_QTY = 1_000_000;
+const MAX_KG_QTY = 100_000;
 
 function parsePositiveInt(raw: string): number | null {
   const trimmed = raw.trim();
@@ -70,6 +75,7 @@ function parseNonNegativeNumber(raw: string): number | null {
 }
 
 function formatSatuanLabel(satuan: SatuanBelanja): string {
+  if (satuan === 'kg') return 'Kg';
   return satuan === 'slop' ? 'Slop' : 'Bungkus';
 }
 
@@ -209,12 +215,52 @@ export function DraftBelanjaModal({
 
   const computedRows = useMemo(() => {
     return rows.map((row) => {
-      const parsedQty = parsePositiveInt(row.qtyRaw);
-      const isQtyValid =
-        parsedQty !== null &&
-        Number.isInteger(parsedQty) &&
-        parsedQty >= 1 &&
-        parsedQty <= MAX_QTY;
+      const liveCatalogItem = catalogMap.get(row.base.barangId);
+      const isTimbangRow =
+        row.satuan === 'kg' || Boolean(liveCatalogItem?.timbangConfig);
+
+      let isQtyValid = false;
+      let validQty = 0;
+      let qtyErrorMessage: string | null = null;
+
+      if (isTimbangRow) {
+        const trimmed = row.qtyRaw.trim();
+        const parsedKg = trimmed ? parseBeratDesimal(trimmed) : null;
+        isQtyValid =
+          parsedKg !== null &&
+          Number.isFinite(parsedKg) &&
+          parsedKg >= 0.001 &&
+          parsedKg <= MAX_KG_QTY;
+        validQty = isQtyValid
+          ? Math.round(parsedKg! * TIMBANG_GRAM_PER_KG) / TIMBANG_GRAM_PER_KG
+          : 0;
+        if (!trimmed) {
+          qtyErrorMessage = 'Isi berat (kg).';
+        } else if (parsedKg === null || !Number.isFinite(parsedKg)) {
+          qtyErrorMessage = 'Format berat tidak valid.';
+        } else if (parsedKg < 0.001) {
+          qtyErrorMessage = 'Berat minimal 0,001 kg.';
+        } else if (parsedKg > MAX_KG_QTY) {
+          qtyErrorMessage = 'Berat terlalu besar.';
+        }
+      } else {
+        const parsedQty = parsePositiveInt(row.qtyRaw);
+        isQtyValid =
+          parsedQty !== null &&
+          Number.isInteger(parsedQty) &&
+          parsedQty >= 1 &&
+          parsedQty <= MAX_QTY;
+        validQty = isQtyValid ? parsedQty! : 0;
+        if (parsedQty === null) {
+          qtyErrorMessage = 'Isi jumlah qty.';
+        } else if (!Number.isFinite(parsedQty) || !Number.isInteger(parsedQty)) {
+          qtyErrorMessage = 'Qty harus bilangan bulat.';
+        } else if (parsedQty < 1) {
+          qtyErrorMessage = 'Qty minimal 1.';
+        } else if (parsedQty > MAX_QTY) {
+          qtyErrorMessage = 'Qty terlalu besar.';
+        }
+      }
 
       const parsedHargaBeli = parseNonNegativeNumber(row.hargaBeliRaw);
       const isHargaValid =
@@ -224,15 +270,17 @@ export function DraftBelanjaModal({
         parsedHargaBeli <= BARANG_HARGA_MAX;
 
       const isValid = isQtyValid && isHargaValid;
-      const validQty = isQtyValid ? parsedQty : 0;
       const validHargaBeli = isHargaValid ? parsedHargaBeli : 0;
-      const multiplier = row.satuan === 'slop' ? SLOP_MULTIPLIER : 1;
-      const totalBungkus = validQty * multiplier;
-      const subtotalModal = validHargaBeli * totalBungkus;
-      const liveCatalogItem = catalogMap.get(row.base.barangId);
+      const resolvedSatuan: SatuanBelanja = isTimbangRow ? 'kg' : row.satuan;
+      const totalBungkus = isTimbangRow
+        ? Math.round(validQty * TIMBANG_GRAM_PER_KG)
+        : validQty * (resolvedSatuan === 'slop' ? SLOP_MULTIPLIER : 1);
+      const subtotalModal = isTimbangRow
+        ? Math.round(validHargaBeli * (totalBungkus / TIMBANG_GRAM_PER_KG))
+        : validHargaBeli * totalBungkus;
       const isDirty =
         validQty !== row.base.qty ||
-        row.satuan !== row.base.satuan ||
+        resolvedSatuan !== row.base.satuan ||
         validHargaBeli !== row.base.hargaModal;
 
       const estimatedWac =
@@ -240,21 +288,12 @@ export function DraftBelanjaModal({
           ? hitungWac({
               stokLama: getEffectiveStokBungkus(liveCatalogItem),
               hppLama: liveCatalogItem.hargaModal,
-              qtyBaru: totalBungkus,
+              qtyBaru: isTimbangRow
+                ? totalBungkus / TIMBANG_GRAM_PER_KG
+                : totalBungkus,
               hargaBeliBaru: validHargaBeli,
             })
           : null;
-
-      let qtyErrorMessage: string | null = null;
-      if (parsedQty === null) {
-        qtyErrorMessage = 'Isi jumlah qty.';
-      } else if (!Number.isFinite(parsedQty) || !Number.isInteger(parsedQty)) {
-        qtyErrorMessage = 'Qty harus bilangan bulat.';
-      } else if (parsedQty < 1) {
-        qtyErrorMessage = 'Qty minimal 1.';
-      } else if (parsedQty > MAX_QTY) {
-        qtyErrorMessage = 'Qty terlalu besar.';
-      }
 
       let hargaErrorMessage: string | null = null;
       if (parsedHargaBeli === null) {
@@ -267,6 +306,8 @@ export function DraftBelanjaModal({
 
       return {
         ...row,
+        satuan: resolvedSatuan,
+        isTimbangRow,
         isValid,
         isQtyValid,
         isHargaValid,
@@ -285,13 +326,18 @@ export function DraftBelanjaModal({
 
   const summary = useMemo(() => {
     let totalBungkus = 0;
+    let totalGramTimbang = 0;
     let totalModal = 0;
     let hasMissingCatalog = false;
     let hasDirtyRow = catatan.trim() !== initialCatatan.trim();
 
     for (const row of computedRows) {
       if (row.isValid) {
-        totalBungkus += row.totalBungkus;
+        if (row.isTimbangRow) {
+          totalGramTimbang += row.totalBungkus;
+        } else {
+          totalBungkus += row.totalBungkus;
+        }
         totalModal += row.subtotalModal;
       }
       if (!row.liveCatalogItem) {
@@ -305,11 +351,16 @@ export function DraftBelanjaModal({
     const allValid =
       computedRows.length > 0 && computedRows.every((row) => row.isValid);
 
+    const formatRowQty = (row: (typeof computedRows)[number]) =>
+      row.isTimbangRow
+        ? formatAngkaDesimal(row.validQty, 3)
+        : formatAngka(row.validQty);
+
     const whatsappText = computedRows
       .filter((row) => row.isQtyValid)
       .map(
         (row) =>
-          `${row.base.namaBarang} | ${formatAngka(row.validQty)} ${formatSatuanLabel(row.satuan)}`
+          `${row.base.namaBarang} | ${formatRowQty(row)} ${formatSatuanLabel(row.satuan)}`
       )
       .join('\n');
 
@@ -330,12 +381,13 @@ export function DraftBelanjaModal({
           row.liveCatalogItem !== undefined
             ? formatStokRokokDisplay(row.liveCatalogItem)
             : 'Tidak ada';
-        return `${row.base.namaBarang} | ${formatAngka(row.validQty)} ${formatSatuanLabel(row.satuan)} | Sisa Stok: ${stokStr}`;
+        return `${row.base.namaBarang} | ${formatRowQty(row)} ${formatSatuanLabel(row.satuan)} | Sisa Stok: ${stokStr}`;
       })
       .join('\n');
 
     return {
       totalBungkus,
+      totalGramTimbang,
       totalModal,
       hasMissingCatalog,
       hasDirtyRow,
@@ -504,7 +556,7 @@ export function DraftBelanjaModal({
               Periksa barang yang tiba dari grosir. Jika ada barang{' '}
               <span className="font-semibold text-slate-800">kosong dari grosir</span>,
               hapus barisnya agar tidak masuk stok. Jika harga beli berubah dari HPP saat ini,
-              sesuaikan kolom <span className="font-semibold text-slate-800">Harga Beli/bks</span>{' '}
+              sesuaikan kolom <span className="font-semibold text-slate-800">Harga Beli/bks (atau /kg)</span>{' '}
               agar sistem otomatis menghitung rata-rata modal (<span className="font-semibold text-emerald-700">WAC</span>) dan mencatat Jejak WAC.
             </div>
           )}
@@ -564,7 +616,7 @@ export function DraftBelanjaModal({
                         Nama Barang
                       </th>
                       <th scope="col" className="px-3 py-3">
-                        Harga Beli/bks
+                        Harga Beli
                       </th>
                       <th scope="col" className="px-3 py-3">
                         QTY Belanja
@@ -629,6 +681,7 @@ export function DraftBelanjaModal({
                                     HPP saat ini:{' '}
                                     <span className="font-mono text-slate-700 tabular-nums">
                                       {formatRupiah(currentHpp)}
+                                      {row.liveCatalogItem.timbangConfig ? '/kg' : ''}
                                     </span>
                                   </p>
                                 )}
@@ -676,6 +729,7 @@ export function DraftBelanjaModal({
                             {isReadOnly ? (
                               <span className="font-mono text-slate-800 tabular-nums">
                                 {formatRupiah(row.base.hargaModal)}
+                                {row.isTimbangRow ? '/kg' : ''}
                               </span>
                             ) : (
                               <>
@@ -687,7 +741,7 @@ export function DraftBelanjaModal({
                                   onChange={(e) =>
                                     handleHargaBeliChange(row.base.id, e.target.value)
                                   }
-                                  aria-label={`Harga beli per bungkus ${row.base.namaBarang}`}
+                                  aria-label={`Harga beli ${row.isTimbangRow ? 'per kg' : 'per bungkus'} ${row.base.namaBarang}`}
                                   aria-invalid={hasHargaError}
                                   className={`min-h-[38px] w-28 rounded-lg border bg-white px-2.5 py-1.5 text-right font-mono text-sm font-medium text-slate-900 tabular-nums focus:ring-2 focus:outline-none disabled:bg-slate-50 ${
                                     hasHargaError
@@ -711,19 +765,21 @@ export function DraftBelanjaModal({
                           <td className="px-3 py-2.5">
                             {isReadOnly ? (
                               <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                                {formatAngka(row.base.qty)}
+                                {row.base.satuan === 'kg'
+                                  ? formatAngkaDesimal(row.base.qty, 3)
+                                  : formatAngka(row.base.qty)}
                               </span>
                             ) : (
                               <>
                                 <input
                                   type="text"
-                                  inputMode="numeric"
+                                  inputMode={row.isTimbangRow ? 'decimal' : 'numeric'}
                                   value={row.qtyRaw}
                                   disabled={isSubmitting || Boolean(removingItemId)}
                                   onChange={(e) =>
                                     handleQtyChange(row.base.id, e.target.value)
                                   }
-                                  aria-label={`QTY ${row.base.namaBarang}`}
+                                  aria-label={`${row.isTimbangRow ? 'Berat (kg)' : 'QTY'} ${row.base.namaBarang}`}
                                   aria-invalid={hasQtyError}
                                   className={`min-h-[38px] w-20 rounded-lg border bg-white px-2.5 py-1.5 text-center font-mono text-sm font-semibold text-slate-900 tabular-nums focus:ring-2 focus:outline-none disabled:bg-slate-50 ${
                                     hasQtyError
@@ -752,7 +808,9 @@ export function DraftBelanjaModal({
                             ) : (
                               <select
                                 value={row.satuan}
-                                disabled={isSubmitting || Boolean(removingItemId)}
+                                disabled={
+                                  isSubmitting || Boolean(removingItemId) || row.isTimbangRow
+                                }
                                 onChange={(e) =>
                                   handleSatuanChange(
                                     row.base.id,
@@ -762,8 +820,14 @@ export function DraftBelanjaModal({
                                 aria-label={`Satuan ${row.base.namaBarang}`}
                                 className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none disabled:bg-slate-50"
                               >
-                                <option value="bungkus">Bungkus (×1)</option>
-                                <option value="slop">Slop (10 bks)</option>
+                                {row.isTimbangRow ? (
+                                  <option value="kg">Kg (×1.000 g)</option>
+                                ) : (
+                                  <>
+                                    <option value="bungkus">Bungkus (×1)</option>
+                                    <option value="slop">Slop (10 bks)</option>
+                                  </>
+                                )}
                               </select>
                             )}
                           </td>
@@ -772,7 +836,9 @@ export function DraftBelanjaModal({
                             {row.isValid ? (
                               <div>
                                 <p className="font-mono text-sm font-semibold text-emerald-700 tabular-nums">
-                                  +{formatAngka(row.totalBungkus)} bks
+                                  {row.isTimbangRow
+                                    ? `+${formatBeratGram(row.totalBungkus)}`
+                                    : `+${formatAngka(row.totalBungkus)} bks`}
                                 </p>
                                 {!isReadOnly && row.liveCatalogItem !== undefined && (
                                   <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
@@ -780,6 +846,7 @@ export function DraftBelanjaModal({
                                     {formatStokRokokDisplay({
                                       stok: row.liveCatalogItem.stok + row.totalBungkus,
                                       eceranConfig: row.liveCatalogItem.eceranConfig,
+                                      timbangConfig: row.liveCatalogItem.timbangConfig,
                                     })}
                                   </p>
                                 )}
@@ -792,6 +859,7 @@ export function DraftBelanjaModal({
                                     }`}
                                   >
                                     WAC: {formatRupiah(row.estimatedWac)}
+                                    {row.isTimbangRow ? '/kg' : ''}
                                   </p>
                                 )}
                               </div>
@@ -926,7 +994,11 @@ export function DraftBelanjaModal({
                     <div className="flex items-center justify-between gap-2 text-slate-600">
                       <span>{isReadOnly ? 'Stok ditambahkan' : 'Total stok akan masuk'}</span>
                       <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                        +{formatAngka(summary.totalBungkus)} bungkus
+                        +{summary.totalBungkus > 0 && summary.totalGramTimbang > 0
+                          ? `${formatAngka(summary.totalBungkus)} bks + ${formatBeratGram(summary.totalGramTimbang)}`
+                          : summary.totalGramTimbang > 0
+                            ? formatBeratGram(summary.totalGramTimbang)
+                            : `${formatAngka(summary.totalBungkus)} bungkus`}
                       </span>
                     </div>
                   </div>

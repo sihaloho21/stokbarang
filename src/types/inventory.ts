@@ -6,6 +6,40 @@ export const ECERAN_MIN_ISI_PER_BUNGKUS = 2;
 export const ECERAN_MAX_ISI_PER_BUNGKUS = 1000;
 export const ECERAN_MIN_PAKET_QTY = 2;
 
+export const TIMBANG_GRAM_PER_KG = 1000;
+export const TIMBANG_GRAM_PER_ONS = 100;
+export const TIMBANG_DEFAULT_ALERT_GRAM = 5000;
+export const MAX_TIMBANG_ALERT_GRAM = 100_000_000;
+
+export type WeightSaleUnitType = 'kg' | 'ons' | 'gram';
+
+export interface TimbangConfig {
+  unit: 'kg';
+}
+
+export type SusutJenis = 'ikan_mati' | 'susut_timbang' | 'rusak';
+
+export interface SusutStokItem {
+  id: string;
+  barangId: string;
+  namaBarang: string;
+  beratGram: number;
+  hppPerKg: number;
+  estimasiKerugian: number;
+  jenisSusut: SusutJenis;
+  alasan: string;
+  tanggal: string;
+  createdAtIso: string;
+}
+
+export interface CreateSusutStokInput {
+  barangId: string;
+  beratGram: number;
+  jenisSusut: SusutJenis;
+  alasan: string;
+  tanggal: string;
+}
+
 export interface EceranRokokConfig {
   isiPerBungkus: number;
   hargaBatang: number;
@@ -63,18 +97,59 @@ export const ECERAN_ROKOK_PRESETS: EceranRokokPreset[] = [
   },
 ];
 
-export type SaleSatuanType = 'bungkus' | 'batang';
+export type SaleSatuanType = 'bungkus' | 'batang' | 'kg' | 'ons' | 'gram';
 
 export interface DecodedSaleMeta {
   unit: SaleSatuanType;
   qtyBatang: number;
   isiPerBungkus: number;
+  qtyInput?: number;
 }
 
 const KETERANGAN_TAGS_REGEX = /(?:\r?\n)*#tags:(\[[^\r\n]*\])$/;
 const KETERANGAN_ALERT_REGEX = /(?:\r?\n)*#alert:(\d+)$/;
 const KETERANGAN_ECERAN_REGEX = /(?:\r?\n)*#ecer:(\{[^\r\n]*\})$/;
+const KETERANGAN_TIMBANG_REGEX = /(?:\r?\n)*#timbang:(\{[^\r\n]*\})$/;
 const PENJUALAN_META_REGEX = /(?:\r?\n|\s)*#s:(\{[^\r\n]*\})$/;
+
+export function isWeightUnit(unit: unknown): unit is WeightSaleUnitType {
+  return unit === 'kg' || unit === 'ons' || unit === 'gram';
+}
+
+export function toGramFromWeightUnit(qty: number, unit: WeightSaleUnitType): number {
+  if (!Number.isFinite(qty) || qty <= 0) return 0;
+  if (unit === 'kg') return Math.round(qty * TIMBANG_GRAM_PER_KG);
+  if (unit === 'ons') return Math.round(qty * TIMBANG_GRAM_PER_ONS);
+  return Math.round(qty);
+}
+
+export function formatBeratGram(gram: number): string {
+  if (!Number.isFinite(gram) || gram <= 0) return '0 g';
+  const rounded = Math.round(gram);
+  if (rounded >= TIMBANG_GRAM_PER_KG) {
+    const kg = rounded / TIMBANG_GRAM_PER_KG;
+    return `${new Intl.NumberFormat('id-ID', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 3,
+    }).format(kg)} kg`;
+  }
+  return `${formatAngka(rounded)} g`;
+}
+
+export function parseBeratDesimal(raw: string): number | null {
+  const cleaned = raw.replace(/\s+/g, '').trim();
+  if (!cleaned) return null;
+  if (!/^[0-9]+(?:[.,][0-9]+)?$/.test(cleaned)) return null;
+  const normalized = cleaned.replace(',', '.');
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function formatJenisSusutLabel(jenis: SusutJenis): string {
+  if (jenis === 'ikan_mati') return 'Ikan Mati';
+  if (jenis === 'susut_timbang') return 'Susut Timbang';
+  return 'Rusak / Busuk';
+}
 
 export function normalizeSingleTag(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, BARANG_TAG_MAX_LENGTH);
@@ -99,14 +174,27 @@ export function normalizeBarangTags(rawTags: unknown): string[] {
   return result;
 }
 
-export function normalizeProductBatasAlert(value: unknown): number | null {
+export function normalizeProductBatasAlert(
+  value: unknown,
+  isTimbang = false
+): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return null;
   }
+  const maxVal = isTimbang ? MAX_TIMBANG_ALERT_GRAM : MAX_LOW_STOCK_THRESHOLD;
   const rounded = Math.round(value);
   if (rounded < MIN_PRODUCT_ALERT_THRESHOLD) return MIN_PRODUCT_ALERT_THRESHOLD;
-  if (rounded > MAX_LOW_STOCK_THRESHOLD) return MAX_LOW_STOCK_THRESHOLD;
+  if (rounded > maxVal) return maxVal;
   return rounded;
+}
+
+export function normalizeTimbangConfig(raw: unknown): TimbangConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.u === 'kg' || obj.unit === 'kg') {
+    return { unit: 'kg' };
+  }
+  return null;
 }
 
 export function normalizeEceranConfig(raw: unknown): EceranRokokConfig | null {
@@ -206,14 +294,16 @@ export function decodeKeteranganAndTags(
   tags: string[];
   batasAlert: number | null;
   eceranConfig: EceranRokokConfig | null;
+  timbangConfig: TimbangConfig | null;
 } {
   const rawText = typeof rawKeterangan === 'string' ? rawKeterangan : '';
   let cleanKeterangan = rawText;
   let embeddedTags: string[] = [];
-  let batasAlert: number | null = null;
+  let rawParsedAlert: number | null = null;
   let eceranConfig: EceranRokokConfig | null = null;
+  let timbangConfig: TimbangConfig | null = null;
 
-  for (let pass = 0; pass < 4; pass += 1) {
+  for (let pass = 0; pass < 5; pass += 1) {
     const tagsMatch = cleanKeterangan.match(KETERANGAN_TAGS_REGEX);
     if (tagsMatch) {
       try {
@@ -234,7 +324,7 @@ export function decodeKeteranganAndTags(
     if (alertMatch) {
       const parsedAlert = Number(alertMatch[1]);
       if (Number.isFinite(parsedAlert)) {
-        batasAlert = normalizeProductBatasAlert(parsedAlert);
+        rawParsedAlert = parsedAlert;
         cleanKeterangan = cleanKeterangan
           .slice(0, cleanKeterangan.length - alertMatch[0].length)
           .trim();
@@ -259,17 +349,36 @@ export function decodeKeteranganAndTags(
       }
     }
 
+    const timbangMatch = cleanKeterangan.match(KETERANGAN_TIMBANG_REGEX);
+    if (timbangMatch) {
+      try {
+        const parsed: unknown = JSON.parse(timbangMatch[1]);
+        const normalizedTimbang = normalizeTimbangConfig(parsed);
+        if (normalizedTimbang) {
+          timbangConfig = normalizedTimbang;
+          cleanKeterangan = cleanKeterangan
+            .slice(0, cleanKeterangan.length - timbangMatch[0].length)
+            .trim();
+          continue;
+        }
+      } catch {
+        // Leave rawText intact if suffix is not valid JSON
+      }
+    }
+
     break;
   }
 
   const fieldTags = normalizeBarangTags(rawTagsField);
   const mergedTags = normalizeBarangTags([...fieldTags, ...embeddedTags]);
+  const batasAlert = normalizeProductBatasAlert(rawParsedAlert, Boolean(timbangConfig));
 
   return {
     keterangan: cleanKeterangan.trim(),
     tags: mergedTags,
     batasAlert,
-    eceranConfig,
+    eceranConfig: timbangConfig ? null : eceranConfig,
+    timbangConfig,
   };
 }
 
@@ -278,17 +387,21 @@ export function encodeKeteranganWithTags(
   rawTags: string[],
   maxLength = 500,
   batasAlert: number | null = null,
-  eceranConfig: EceranRokokConfig | null = null
+  eceranConfig: EceranRokokConfig | null = null,
+  timbangConfig: TimbangConfig | null = null
 ): { value: string; tooLong: boolean; worstCaseTooLong: boolean } {
   const { keterangan: stripped } = decodeKeteranganAndTags(rawKeterangan);
   const cleanKeterangan = stripped.trim();
   const cleanTags = normalizeBarangTags(rawTags);
-  const cleanAlert = normalizeProductBatasAlert(batasAlert);
-  const cleanEcer = normalizeEceranConfig(eceranConfig);
+  const cleanTimbang = normalizeTimbangConfig(timbangConfig);
+  const cleanAlert = normalizeProductBatasAlert(batasAlert, Boolean(cleanTimbang));
+  const cleanEcer = cleanTimbang ? null : normalizeEceranConfig(eceranConfig);
 
   const buildCombined = (ecer: EceranRokokConfig | null): string => {
     const suffixes: string[] = [];
-    if (ecer) {
+    if (cleanTimbang) {
+      suffixes.push(`#timbang:${JSON.stringify({ u: cleanTimbang.unit })}`);
+    } else if (ecer) {
       const compactJson = encodeEceranCompactJson(ecer);
       if (compactJson) {
         suffixes.push(`#ecer:${compactJson}`);
@@ -316,7 +429,7 @@ export function encodeKeteranganWithTags(
     : null;
   const worstCaseCombined = worstCaseEcer ? buildCombined(worstCaseEcer) : combined;
 
-  if (!cleanEcer && cleanAlert === null && cleanTags.length === 0) {
+  if (!cleanTimbang && !cleanEcer && cleanAlert === null && cleanTags.length === 0) {
     return {
       value: combined.slice(0, maxLength),
       tooLong: combined.length > maxLength,
@@ -356,25 +469,35 @@ export interface BarangItem {
   tags: string[];
   batasAlert: number | null;
   eceranConfig?: EceranRokokConfig | null;
+  timbangConfig?: TimbangConfig | null;
 }
 
-export function getTotalBatang(item: Pick<BarangItem, 'stok' | 'eceranConfig'>): number {
+export function getTotalBatang(
+  item: Pick<BarangItem, 'stok' | 'eceranConfig' | 'timbangConfig'>
+): number {
+  if (item.timbangConfig) return Math.max(0, item.stok);
   const cfg = item.eceranConfig;
   if (!cfg) return Math.max(0, item.stok);
   return Math.max(0, item.stok) * cfg.isiPerBungkus + Math.max(0, cfg.sisaBatang);
 }
 
 export function getEffectiveStokBungkus(
-  item: Pick<BarangItem, 'stok' | 'eceranConfig'>
+  item: Pick<BarangItem, 'stok' | 'eceranConfig' | 'timbangConfig'>
 ): number {
+  if (item.timbangConfig) {
+    return Math.max(0, item.stok) / TIMBANG_GRAM_PER_KG;
+  }
   const cfg = item.eceranConfig;
   if (!cfg) return Math.max(0, item.stok);
   return Math.max(0, item.stok) + Math.max(0, cfg.sisaBatang) / cfg.isiPerBungkus;
 }
 
-export function formatStokRokokDisplay(
-  item: Pick<BarangItem, 'stok' | 'eceranConfig'>
+export function formatStokDisplay(
+  item: Pick<BarangItem, 'stok' | 'eceranConfig' | 'timbangConfig'>
 ): string {
+  if (item.timbangConfig) {
+    return item.stok <= 0 ? '0 kg' : formatBeratGram(item.stok);
+  }
   const cfg = item.eceranConfig;
   if (!cfg) {
     return formatAngka(item.stok);
@@ -387,6 +510,12 @@ export function formatStokRokokDisplay(
     return `${formatAngka(item.stok)} bks + ${formatAngka(cfg.sisaBatang)} btg`;
   }
   return `${formatAngka(item.stok)} bks`;
+}
+
+export function formatStokRokokDisplay(
+  item: Pick<BarangItem, 'stok' | 'eceranConfig' | 'timbangConfig'>
+): string {
+  return formatStokDisplay(item);
 }
 
 export function formatEceranRateSummary(cfg: EceranRokokConfig): string {
@@ -416,7 +545,31 @@ export function hitungPenjualanItem(params: {
   qty: number;
   satuan?: SaleSatuanType;
   eceranConfig?: EceranRokokConfig | null;
+  timbangConfig?: TimbangConfig | null;
 }): HitungPenjualanEceranResult {
+  if (params.timbangConfig) {
+    const weightUnit: WeightSaleUnitType = isWeightUnit(params.satuan)
+      ? params.satuan
+      : 'kg';
+    const rawQty = Math.max(0, Number.isFinite(params.qty) ? params.qty : 0);
+    const qtyGram = toGramFromWeightUnit(rawQty, weightUnit);
+    const weightKg = qtyGram / TIMBANG_GRAM_PER_KG;
+    const totalPenjualan = Math.round(params.hargaJual * weightKg);
+    const totalModal = Math.round(params.hargaModal * weightKg);
+    return {
+      satuan: weightUnit,
+      qtyInput: rawQty,
+      qtyBatang: qtyGram,
+      fullBungkusCount: 0,
+      paketCount: 0,
+      batangEceranCount: 0,
+      totalPenjualan,
+      totalModal,
+      totalKeuntungan: totalPenjualan - totalModal,
+      usesBungkusPrice: false,
+    };
+  }
+
   const safeQty = Math.max(0, Math.floor(params.qty));
   const cfg = params.eceranConfig ?? null;
 
@@ -497,11 +650,20 @@ export function encodeSaleCatatanWithMeta(
   if (!meta) {
     return cleanCatatan.slice(0, maxLength);
   }
-  const compact = JSON.stringify({
-    u: meta.unit === 'batang' ? 'btg' : 'bks',
-    b: meta.qtyBatang,
-    i: meta.isiPerBungkus,
-  });
+  const compact = isWeightUnit(meta.unit)
+    ? JSON.stringify({
+        u: meta.unit === 'gram' ? 'g' : meta.unit,
+        q:
+          typeof meta.qtyInput === 'number' && Number.isFinite(meta.qtyInput)
+            ? Math.round(meta.qtyInput * 1000) / 1000
+            : meta.qtyBatang,
+        b: meta.qtyBatang,
+      })
+    : JSON.stringify({
+        u: meta.unit === 'batang' ? 'btg' : 'bks',
+        b: meta.qtyBatang,
+        i: meta.isiPerBungkus,
+      });
   const marker = `#s:${compact}`;
   if (marker.length >= maxLength) {
     return marker.slice(0, maxLength);
@@ -525,6 +687,30 @@ export function decodeSaleCatatan(rawCatatan: unknown): {
     const parsed: unknown = JSON.parse(match[1]);
     if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>;
+      if (obj.u === 'kg' || obj.u === 'ons' || obj.u === 'g') {
+        const weightUnit: WeightSaleUnitType =
+          obj.u === 'g' ? 'gram' : obj.u === 'ons' ? 'ons' : 'kg';
+        const qtyGram =
+          typeof obj.b === 'number' && Number.isFinite(obj.b) && obj.b >= 1
+            ? Math.round(obj.b)
+            : 0;
+        const qtyInput =
+          typeof obj.q === 'number' && Number.isFinite(obj.q) && obj.q > 0
+            ? obj.q
+            : undefined;
+        if (qtyGram >= 1) {
+          return {
+            cleanCatatan: rawText.slice(0, rawText.length - match[0].length).trim(),
+            meta: {
+              unit: weightUnit,
+              qtyBatang: qtyGram,
+              isiPerBungkus: 0,
+              qtyInput,
+            },
+          };
+        }
+      }
+
       const unit: SaleSatuanType = obj.u === 'btg' ? 'batang' : 'bungkus';
       const qtyBatang =
         typeof obj.b === 'number' && Number.isFinite(obj.b) && obj.b >= 1
@@ -550,6 +736,16 @@ export function decodeSaleCatatan(rawCatatan: unknown): {
 export function formatSaleQtyDisplay(sale: Pick<PenjualanItem, 'jumlah' | 'catatan'>): string {
   const { meta } = decodeSaleCatatan(sale.catatan);
   if (!meta) return formatAngka(sale.jumlah);
+  if (isWeightUnit(meta.unit)) {
+    const gram = meta.qtyBatang || sale.jumlah;
+    if (meta.unit === 'ons' && meta.qtyInput && meta.qtyInput > 0) {
+      return `${formatAngkaDesimal(meta.qtyInput, 2)} ons (${formatBeratGram(gram)})`;
+    }
+    if (meta.unit === 'gram' && gram >= TIMBANG_GRAM_PER_KG) {
+      return `${formatAngka(gram)} g (${formatBeratGram(gram)})`;
+    }
+    return formatBeratGram(gram);
+  }
   if (meta.unit === 'batang') {
     const fullBks = Math.floor(sale.jumlah / meta.isiPerBungkus);
     const remBtg = sale.jumlah % meta.isiPerBungkus;
@@ -591,13 +787,15 @@ export function normalizeLowStockThreshold(value: unknown): number {
 
 export function getEffectiveLowStockThreshold(
   customBatasAlert: number | null | undefined,
-  globalThreshold = DEFAULT_LOW_STOCK_THRESHOLD
+  globalThreshold = DEFAULT_LOW_STOCK_THRESHOLD,
+  isTimbang = false
 ): number {
-  const normalizedCustom = normalizeProductBatasAlert(customBatasAlert);
+  const normalizedCustom = normalizeProductBatasAlert(customBatasAlert, isTimbang);
   if (normalizedCustom !== null) {
     return normalizedCustom;
   }
-  return normalizeLowStockThreshold(globalThreshold);
+  const baseGlobal = normalizeLowStockThreshold(globalThreshold);
+  return isTimbang ? baseGlobal * TIMBANG_GRAM_PER_KG : baseGlobal;
 }
 
 export function getLowStockStatus(
@@ -606,19 +804,29 @@ export function getLowStockStatus(
   customBatasAlert?: number | null
 ): LowStockStatus {
   if (stok <= 0) return 'habis';
-  const effectiveThreshold = getEffectiveLowStockThreshold(customBatasAlert, threshold);
+  const effectiveThreshold = getEffectiveLowStockThreshold(customBatasAlert, threshold, false);
   if (effectiveThreshold > 0 && stok <= effectiveThreshold) return 'menipis';
   return 'aman';
 }
 
 export function getBarangLowStockStatus(
-  item: Pick<BarangItem, 'stok' | 'batasAlert' | 'eceranConfig'>,
+  item: Pick<BarangItem, 'stok' | 'batasAlert' | 'eceranConfig' | 'timbangConfig'>,
   threshold = DEFAULT_LOW_STOCK_THRESHOLD
 ): LowStockStatus {
+  if (item.timbangConfig) {
+    if (item.stok <= 0) return 'habis';
+    const effectiveGram = getEffectiveLowStockThreshold(
+      item.batasAlert,
+      threshold,
+      true
+    );
+    if (effectiveGram > 0 && item.stok <= effectiveGram) return 'menipis';
+    return 'aman';
+  }
   if (item.eceranConfig) {
     const totalBatang = getTotalBatang(item);
     if (totalBatang <= 0) return 'habis';
-    const effectiveThreshold = getEffectiveLowStockThreshold(item.batasAlert, threshold);
+    const effectiveThreshold = getEffectiveLowStockThreshold(item.batasAlert, threshold, false);
     if (effectiveThreshold > 0 && item.stok <= effectiveThreshold) return 'menipis';
     return 'aman';
   }
@@ -698,10 +906,12 @@ export interface BarangFormValues {
   hargaModal: string;
   hargaJual: string;
   stok: string;
+  stokTimbangUnit: WeightSaleUnitType;
   batasAlert: string;
   keterangan: string;
   tags: string[];
   eceranEnabled: boolean;
+  timbangEnabled: boolean;
   isiPerBungkus: string;
   hargaBatang: string;
   paketEnabled: boolean;
@@ -740,6 +950,8 @@ export interface PenjualanItem {
 export interface RingkasanStok {
   totalJenisBarang: number;
   totalSeluruhStok: number;
+  totalJenisTimbang: number;
+  totalGramTimbang: number;
   totalNilaiModal: number;
   estimasiKeuntungan: number;
 }
@@ -747,9 +959,11 @@ export interface RingkasanStok {
 export interface RingkasanPenjualan {
   totalTransaksi: number;
   totalUnitTerjual: number;
+  totalGramTerjual: number;
   totalOmzet: number;
   totalKeuntunganTerjual: number;
   unitTerjualHariIni: number;
+  gramTerjualHariIni: number;
   omzetHariIni: number;
   keuntunganHariIni: number;
 }
@@ -771,6 +985,8 @@ export interface RingkasanBulanan {
   isPastMonth: boolean;
   totalTransaksi: number;
   totalUnitTerjual: number;
+  totalGramTerjual: number;
+  unitLabel: string;
   totalPemasukan: number;
   totalModal: number;
   totalKeuntungan: number;
@@ -781,13 +997,14 @@ export interface RincianProdukBulanan {
   totalUnit: number;
   totalBungkus: number;
   totalBatang: number;
+  totalGram: number;
   unitLabel: string;
   totalPemasukan: number;
   totalModal: number;
   totalKeuntungan: number;
 }
 
-export type SatuanBelanja = 'bungkus' | 'slop';
+export type SatuanBelanja = 'bungkus' | 'slop' | 'kg';
 export type DraftBelanjaStatus = 'draft' | 'selesai';
 
 export const SLOP_MULTIPLIER = 10;
@@ -824,6 +1041,7 @@ export interface CreateDraftBelanjaItemPayload {
   satuan: SatuanBelanja;
   isManualNew?: boolean;
   hargaJual?: number;
+  isTimbang?: boolean;
 }
 
 export type JejakWacSumber = 'stok_awal' | 'koreksi_resmi' | 'belanja_masuk';
@@ -888,7 +1106,12 @@ export function hitungRingkasanStok(items: BarangItem[]): RingkasanStok {
     (acc, item) => {
       const effectiveStok = getEffectiveStokBungkus(item);
       acc.totalJenisBarang += 1;
-      acc.totalSeluruhStok += item.stok;
+      if (item.timbangConfig) {
+        acc.totalJenisTimbang += 1;
+        acc.totalGramTimbang += item.stok;
+      } else {
+        acc.totalSeluruhStok += item.stok;
+      }
       acc.totalNilaiModal += Math.round(hitungNilaiModalItem(item.hargaModal, effectiveStok));
       acc.estimasiKeuntungan += Math.round(
         hitungEstimasiKeuntunganItem(item.hargaJual, item.hargaModal, effectiveStok)
@@ -898,6 +1121,8 @@ export function hitungRingkasanStok(items: BarangItem[]): RingkasanStok {
     {
       totalJenisBarang: 0,
       totalSeluruhStok: 0,
+      totalJenisTimbang: 0,
+      totalGramTimbang: 0,
       totalNilaiModal: 0,
       estimasiKeuntungan: 0,
     }
@@ -953,7 +1178,10 @@ export function hitungLaporanBulanan(
 ): RingkasanBulanan[] {
   const currentYear = referenceDate.getFullYear();
   const currentMonth = referenceDate.getMonth() + 1;
-  const map = new Map<string, RingkasanBulanan>();
+  const map = new Map<
+    string,
+    RingkasanBulanan & { totalBks: number; totalBtg: number; totalPlain: number }
+  >();
 
   for (const sale of sales) {
     const date = new Date(sale.tanggal);
@@ -963,11 +1191,22 @@ export function hitungLaporanBulanan(
     const month = date.getMonth() + 1;
     const monthKey = `${year}-${String(month).padStart(2, '0')}`;
     const modal = Math.round(sale.totalPenjualan - sale.totalKeuntungan);
+    const { meta } = decodeSaleCatatan(sale.catatan);
+    const isWeight = Boolean(meta && isWeightUnit(meta.unit));
+    const addGram = isWeight ? sale.jumlah : 0;
+    const addUnit = isWeight ? 0 : sale.jumlah;
+    const addBks = !isWeight && meta && meta.unit === 'bungkus' ? sale.jumlah : 0;
+    const addBtg = !isWeight && meta && meta.unit === 'batang' ? sale.jumlah : 0;
+    const addPlain = !meta ? sale.jumlah : 0;
 
     const existing = map.get(monthKey);
     if (existing) {
       existing.totalTransaksi += 1;
-      existing.totalUnitTerjual += sale.jumlah;
+      existing.totalUnitTerjual += addUnit;
+      existing.totalGramTerjual += addGram;
+      existing.totalBks += addBks;
+      existing.totalBtg += addBtg;
+      existing.totalPlain += addPlain;
       existing.totalPemasukan += sale.totalPenjualan;
       existing.totalModal += modal;
       existing.totalKeuntungan += sale.totalKeuntungan;
@@ -983,7 +1222,12 @@ export function hitungLaporanBulanan(
         isCurrentMonth,
         isPastMonth,
         totalTransaksi: 1,
-        totalUnitTerjual: sale.jumlah,
+        totalUnitTerjual: addUnit,
+        totalGramTerjual: addGram,
+        unitLabel: '',
+        totalBks: addBks,
+        totalBtg: addBtg,
+        totalPlain: addPlain,
         totalPemasukan: sale.totalPenjualan,
         totalModal: modal,
         totalKeuntungan: sale.totalKeuntungan,
@@ -991,9 +1235,18 @@ export function hitungLaporanBulanan(
     }
   }
 
-  return Array.from(map.values()).sort((a, b) =>
-    b.monthKey.localeCompare(a.monthKey)
-  );
+  return Array.from(map.values())
+    .map(({ totalBks, totalBtg, totalPlain, ...row }) => ({
+      ...row,
+      unitLabel: buildCombinedUnitLabel({
+        totalUnit: row.totalUnitTerjual,
+        totalBungkus: totalBks,
+        totalBatang: totalBtg,
+        totalPlain,
+        totalGram: row.totalGramTerjual,
+      }),
+    }))
+    .sort((a, b) => b.monthKey.localeCompare(a.monthKey));
 }
 
 export function hitungRincianProdukBulan(
@@ -1008,6 +1261,7 @@ export function hitungRincianProdukBulan(
       totalBungkus: number;
       totalBatang: number;
       totalPlain: number;
+      totalGram: number;
       totalPemasukan: number;
       totalModal: number;
       totalKeuntungan: number;
@@ -1019,26 +1273,30 @@ export function hitungRincianProdukBulan(
     const modal = Math.round(sale.totalPenjualan - sale.totalKeuntungan);
     const key = sale.namaBarang.toLowerCase();
     const { meta } = decodeSaleCatatan(sale.catatan);
-    const addBungkus = meta && meta.unit === 'bungkus' ? sale.jumlah : 0;
-    const addBatang = meta && meta.unit === 'batang' ? sale.jumlah : 0;
+    const isWeight = Boolean(meta && isWeightUnit(meta.unit));
+    const addGram = isWeight ? sale.jumlah : 0;
+    const addBungkus = !isWeight && meta && meta.unit === 'bungkus' ? sale.jumlah : 0;
+    const addBatang = !isWeight && meta && meta.unit === 'batang' ? sale.jumlah : 0;
     const addPlain = !meta ? sale.jumlah : 0;
 
     const existing = map.get(key);
     if (existing) {
-      existing.totalUnit += sale.jumlah;
+      existing.totalUnit += isWeight ? 0 : sale.jumlah;
       existing.totalBungkus += addBungkus;
       existing.totalBatang += addBatang;
       existing.totalPlain += addPlain;
+      existing.totalGram += addGram;
       existing.totalPemasukan += sale.totalPenjualan;
       existing.totalModal += modal;
       existing.totalKeuntungan += sale.totalKeuntungan;
     } else {
       map.set(key, {
         namaBarang: sale.namaBarang,
-        totalUnit: sale.jumlah,
+        totalUnit: isWeight ? 0 : sale.jumlah,
         totalBungkus: addBungkus,
         totalBatang: addBatang,
         totalPlain: addPlain,
+        totalGram: addGram,
         totalPemasukan: sale.totalPenjualan,
         totalModal: modal,
         totalKeuntungan: sale.totalKeuntungan,
@@ -1047,29 +1305,23 @@ export function hitungRincianProdukBulan(
   }
 
   return Array.from(map.values())
-    .map((row) => {
-      const parts: string[] = [];
-      if (row.totalBungkus > 0) parts.push(`${formatAngka(row.totalBungkus)} bks`);
-      if (row.totalBatang > 0) parts.push(`${formatAngka(row.totalBatang)} btg`);
-      let unitLabel: string;
-      if (parts.length > 0 && row.totalPlain === 0) {
-        unitLabel = parts.join(' + ');
-      } else if (parts.length > 0 && row.totalPlain > 0) {
-        unitLabel = [`${formatAngka(row.totalPlain)} unit`, ...parts].join(' + ');
-      } else {
-        unitLabel = formatAngka(row.totalUnit);
-      }
-      return {
-        namaBarang: row.namaBarang,
+    .map((row) => ({
+      namaBarang: row.namaBarang,
+      totalUnit: row.totalUnit,
+      totalBungkus: row.totalBungkus,
+      totalBatang: row.totalBatang,
+      totalGram: row.totalGram,
+      unitLabel: buildCombinedUnitLabel({
         totalUnit: row.totalUnit,
         totalBungkus: row.totalBungkus,
         totalBatang: row.totalBatang,
-        unitLabel,
-        totalPemasukan: row.totalPemasukan,
-        totalModal: row.totalModal,
-        totalKeuntungan: row.totalKeuntungan,
-      };
-    })
+        totalPlain: row.totalPlain,
+        totalGram: row.totalGram,
+      }),
+      totalPemasukan: row.totalPemasukan,
+      totalModal: row.totalModal,
+      totalKeuntungan: row.totalKeuntungan,
+    }))
     .sort((a, b) => b.totalKeuntungan - a.totalKeuntungan);
 }
 
@@ -1077,13 +1329,24 @@ export function hitungRingkasanPenjualan(sales: PenjualanItem[]): RingkasanPenju
   const now = new Date();
   return sales.reduce<RingkasanPenjualan>(
     (acc, sale) => {
+      const { meta } = decodeSaleCatatan(sale.catatan);
+      const isWeight = Boolean(meta && isWeightUnit(meta.unit));
+
       acc.totalTransaksi += 1;
-      acc.totalUnitTerjual += sale.jumlah;
+      if (isWeight) {
+        acc.totalGramTerjual += sale.jumlah;
+      } else {
+        acc.totalUnitTerjual += sale.jumlah;
+      }
       acc.totalOmzet += sale.totalPenjualan;
       acc.totalKeuntunganTerjual += sale.totalKeuntungan;
 
       if (isSameLocalDate(sale.tanggal, now)) {
-        acc.unitTerjualHariIni += sale.jumlah;
+        if (isWeight) {
+          acc.gramTerjualHariIni += sale.jumlah;
+        } else {
+          acc.unitTerjualHariIni += sale.jumlah;
+        }
         acc.omzetHariIni += sale.totalPenjualan;
         acc.keuntunganHariIni += sale.totalKeuntungan;
       }
@@ -1093,9 +1356,11 @@ export function hitungRingkasanPenjualan(sales: PenjualanItem[]): RingkasanPenju
     {
       totalTransaksi: 0,
       totalUnitTerjual: 0,
+      totalGramTerjual: 0,
       totalOmzet: 0,
       totalKeuntunganTerjual: 0,
       unitTerjualHariIni: 0,
+      gramTerjualHariIni: 0,
       omzetHariIni: 0,
       keuntunganHariIni: 0,
     }
@@ -1187,6 +1452,7 @@ export interface DailyCategoryStat {
   totalBungkus: number;
   totalBatang: number;
   totalPlain: number;
+  totalGram: number;
   unitLabel: string;
   totalOmset: number;
   totalModal: number;
@@ -1203,6 +1469,7 @@ export interface DailyProductStat {
   totalBungkus: number;
   totalBatang: number;
   totalPlain: number;
+  totalGram: number;
   unitLabel: string;
   totalOmset: number;
   totalModal: number;
@@ -1214,6 +1481,7 @@ export interface DailySalesAggregate {
   scopeLabel: string;
   totalTransaksi: number;
   totalUnit: number;
+  totalGram: number;
   unitLabel: string;
   totalOmset: number;
   totalModal: number;
@@ -1224,6 +1492,7 @@ export interface DailySalesAggregate {
   allDayOmset: number;
   allDayKeuntungan: number;
   allDayUnit: number;
+  allDayGram: number;
   allDayUnitLabel: string;
 }
 
@@ -1232,15 +1501,15 @@ function buildCombinedUnitLabel(params: {
   totalBungkus: number;
   totalBatang: number;
   totalPlain: number;
+  totalGram?: number;
 }): string {
   const parts: string[] = [];
+  if (params.totalPlain > 0) parts.push(`${formatAngka(params.totalPlain)} unit`);
   if (params.totalBungkus > 0) parts.push(`${formatAngka(params.totalBungkus)} bks`);
   if (params.totalBatang > 0) parts.push(`${formatAngka(params.totalBatang)} btg`);
-  if (parts.length > 0 && params.totalPlain === 0) {
+  if (params.totalGram && params.totalGram > 0) parts.push(formatBeratGram(params.totalGram));
+  if (parts.length > 0) {
     return parts.join(' + ');
-  }
-  if (parts.length > 0 && params.totalPlain > 0) {
-    return [`${formatAngka(params.totalPlain)} unit`, ...parts].join(' + ');
   }
   return `${formatAngka(params.totalUnit)} unit`;
 }
@@ -1274,6 +1543,7 @@ export function hitungRingkasanHarian(params: {
   let allDayBks = 0;
   let allDayBtg = 0;
   let allDayPlain = 0;
+  let allDayGram = 0;
 
   let filteredTransaksi = 0;
   let filteredOmset = 0;
@@ -1283,6 +1553,7 @@ export function hitungRingkasanHarian(params: {
   let filteredBks = 0;
   let filteredBtg = 0;
   let filteredPlain = 0;
+  let filteredGram = 0;
 
   const categoryMap = new Map<
     string,
@@ -1295,6 +1566,7 @@ export function hitungRingkasanHarian(params: {
       totalBungkus: number;
       totalBatang: number;
       totalPlain: number;
+      totalGram: number;
       totalOmset: number;
       totalModal: number;
       totalKeuntungan: number;
@@ -1313,6 +1585,7 @@ export function hitungRingkasanHarian(params: {
       totalBungkus: number;
       totalBatang: number;
       totalPlain: number;
+      totalGram: number;
       totalOmset: number;
       totalModal: number;
       totalKeuntungan: number;
@@ -1324,18 +1597,22 @@ export function hitungRingkasanHarian(params: {
       itemById.get(sale.barangId) ?? itemByName.get(sale.namaBarang.trim().toLowerCase());
     const tags = matchedItem?.tags ?? [];
     const { meta } = decodeSaleCatatan(sale.catatan);
-    const addBks = meta && meta.unit === 'bungkus' ? sale.jumlah : 0;
-    const addBtg = meta && meta.unit === 'batang' ? sale.jumlah : 0;
+    const isWeight = Boolean(meta && isWeightUnit(meta.unit));
+    const addGram = isWeight ? sale.jumlah : 0;
+    const addUnit = isWeight ? 0 : sale.jumlah;
+    const addBks = !isWeight && meta && meta.unit === 'bungkus' ? sale.jumlah : 0;
+    const addBtg = !isWeight && meta && meta.unit === 'batang' ? sale.jumlah : 0;
     const addPlain = !meta ? sale.jumlah : 0;
     const modal = Math.round(sale.totalPenjualan - sale.totalKeuntungan);
 
     allDayTransaksi += 1;
     allDayOmset += sale.totalPenjualan;
     allDayKeuntungan += sale.totalKeuntungan;
-    allDayUnit += sale.jumlah;
+    allDayUnit += addUnit;
     allDayBks += addBks;
     allDayBtg += addBtg;
     allDayPlain += addPlain;
+    allDayGram += addGram;
 
     const categoryEntries =
       tags.length === 0
@@ -1350,10 +1627,11 @@ export function hitungRingkasanHarian(params: {
       const existingCat = categoryMap.get(cat.key);
       if (existingCat) {
         existingCat.totalTransaksi += 1;
-        existingCat.totalUnit += sale.jumlah;
+        existingCat.totalUnit += addUnit;
         existingCat.totalBungkus += addBks;
         existingCat.totalBatang += addBtg;
         existingCat.totalPlain += addPlain;
+        existingCat.totalGram += addGram;
         existingCat.totalOmset += sale.totalPenjualan;
         existingCat.totalModal += modal;
         existingCat.totalKeuntungan += sale.totalKeuntungan;
@@ -1363,10 +1641,11 @@ export function hitungRingkasanHarian(params: {
           label: cat.label,
           isUntagged: cat.isUntagged,
           totalTransaksi: 1,
-          totalUnit: sale.jumlah,
+          totalUnit: addUnit,
           totalBungkus: addBks,
           totalBatang: addBtg,
           totalPlain: addPlain,
+          totalGram: addGram,
           totalOmset: sale.totalPenjualan,
           totalModal: modal,
           totalKeuntungan: sale.totalKeuntungan,
@@ -1391,19 +1670,21 @@ export function hitungRingkasanHarian(params: {
     filteredOmset += sale.totalPenjualan;
     filteredModal += modal;
     filteredKeuntungan += sale.totalKeuntungan;
-    filteredUnit += sale.jumlah;
+    filteredUnit += addUnit;
     filteredBks += addBks;
     filteredBtg += addBtg;
     filteredPlain += addPlain;
+    filteredGram += addGram;
 
     const prodKey = sale.barangId || sale.namaBarang.trim().toLowerCase();
     const existingProd = productMap.get(prodKey);
     if (existingProd) {
       existingProd.totalTransaksi += 1;
-      existingProd.totalUnit += sale.jumlah;
+      existingProd.totalUnit += addUnit;
       existingProd.totalBungkus += addBks;
       existingProd.totalBatang += addBtg;
       existingProd.totalPlain += addPlain;
+      existingProd.totalGram += addGram;
       existingProd.totalOmset += sale.totalPenjualan;
       existingProd.totalModal += modal;
       existingProd.totalKeuntungan += sale.totalKeuntungan;
@@ -1414,10 +1695,11 @@ export function hitungRingkasanHarian(params: {
         namaBarang: sale.namaBarang,
         tags,
         totalTransaksi: 1,
-        totalUnit: sale.jumlah,
+        totalUnit: addUnit,
         totalBungkus: addBks,
         totalBatang: addBtg,
         totalPlain: addPlain,
+        totalGram: addGram,
         totalOmset: sale.totalPenjualan,
         totalModal: modal,
         totalKeuntungan: sale.totalKeuntungan,
@@ -1443,6 +1725,7 @@ export function hitungRingkasanHarian(params: {
         totalBungkus: row.totalBungkus,
         totalBatang: row.totalBatang,
         totalPlain: row.totalPlain,
+        totalGram: row.totalGram,
       }),
     }))
     .sort((a, b) => {
@@ -1458,6 +1741,7 @@ export function hitungRingkasanHarian(params: {
         totalBungkus: row.totalBungkus,
         totalBatang: row.totalBatang,
         totalPlain: row.totalPlain,
+        totalGram: row.totalGram,
       }),
     }))
     .sort((a, b) => b.totalOmset - a.totalOmset || b.totalUnit - a.totalUnit);
@@ -1467,11 +1751,13 @@ export function hitungRingkasanHarian(params: {
     scopeLabel,
     totalTransaksi: filteredTransaksi,
     totalUnit: filteredUnit,
+    totalGram: filteredGram,
     unitLabel: buildCombinedUnitLabel({
       totalUnit: filteredUnit,
       totalBungkus: filteredBks,
       totalBatang: filteredBtg,
       totalPlain: filteredPlain,
+      totalGram: filteredGram,
     }),
     totalOmset: filteredOmset,
     totalModal: filteredModal,
@@ -1482,11 +1768,13 @@ export function hitungRingkasanHarian(params: {
     allDayOmset,
     allDayKeuntungan,
     allDayUnit,
+    allDayGram,
     allDayUnitLabel: buildCombinedUnitLabel({
       totalUnit: allDayUnit,
       totalBungkus: allDayBks,
       totalBatang: allDayBtg,
       totalPlain: allDayPlain,
+      totalGram: allDayGram,
     }),
   };
 }
@@ -1772,6 +2060,40 @@ export function hitungAnalisisRokok(params: {
   };
 }
 
+export interface RingkasanSusutPeriode {
+  totalCatatan: number;
+  totalGram: number;
+  totalKerugian: number;
+  items: SusutStokItem[];
+}
+
+export function hitungRingkasanSusutHarian(
+  susutLogs: SusutStokItem[],
+  dateStr: string
+): RingkasanSusutPeriode {
+  const refDate = parseInputDateToLocalDate(dateStr);
+  const filtered = susutLogs.filter((log) => isSameLocalDate(log.tanggal, refDate));
+  return {
+    totalCatatan: filtered.length,
+    totalGram: filtered.reduce((sum, log) => sum + log.beratGram, 0),
+    totalKerugian: filtered.reduce((sum, log) => sum + log.estimasiKerugian, 0),
+    items: filtered,
+  };
+}
+
+export function hitungRingkasanSusutBulanan(
+  susutLogs: SusutStokItem[],
+  monthKey: string
+): RingkasanSusutPeriode {
+  const filtered = susutLogs.filter((log) => getMonthKeyFromIso(log.tanggal) === monthKey);
+  return {
+    totalCatatan: filtered.length,
+    totalGram: filtered.reduce((sum, log) => sum + log.beratGram, 0),
+    totalKerugian: filtered.reduce((sum, log) => sum + log.estimasiKerugian, 0),
+    items: filtered,
+  };
+}
+
 export interface DailySummaryCopyOptions {
   includeKeuntungan: boolean;
   includeOmset: boolean;
@@ -1780,6 +2102,7 @@ export interface DailySummaryCopyOptions {
   includeTransaksi: boolean;
   includeRincianKategori: boolean;
   includeRincianProduk: boolean;
+  includeSusutIkan?: boolean;
   includeBestSellerRokok: boolean;
   includeRekomendasiRestock: boolean;
 }
@@ -1787,9 +2110,10 @@ export interface DailySummaryCopyOptions {
 export function formatDailySummaryText(params: {
   aggregate: DailySalesAggregate;
   rokokAnalysis: RokokAnalysisResult;
+  susutSummary?: RingkasanSusutPeriode;
   options: DailySummaryCopyOptions;
 }): string {
-  const { aggregate, rokokAnalysis, options } = params;
+  const { aggregate, rokokAnalysis, susutSummary, options } = params;
   const lines: string[] = [];
 
   lines.push(`*RINGKASAN PENJUALAN HARIAN*`);
@@ -1808,7 +2132,7 @@ export function formatDailySummaryText(params: {
     metricLines.push(`Total Modal Terjual: ${formatRupiah(aggregate.totalModal)}`);
   }
   if (options.includeUnitTerjual) {
-    metricLines.push(`Total Unit Terjual: ${aggregate.unitLabel}`);
+    metricLines.push(`Total Terjual: ${aggregate.unitLabel}`);
   }
   if (options.includeTransaksi) {
     metricLines.push(`Jumlah Transaksi: ${formatAngka(aggregate.totalTransaksi)}`);
@@ -1816,6 +2140,19 @@ export function formatDailySummaryText(params: {
 
   if (metricLines.length > 0) {
     lines.push(...metricLines);
+  }
+
+  if (options.includeSusutIkan && susutSummary && susutSummary.totalCatatan > 0) {
+    lines.push('');
+    lines.push('*Ikan Mati / Susut Stok:*');
+    lines.push(
+      `Total Susut: ${formatBeratGram(susutSummary.totalGram)} (${formatAngka(susutSummary.totalCatatan)} catatan) | Kerugian Modal: ${formatRupiah(susutSummary.totalKerugian)}`
+    );
+    for (const s of susutSummary.items.slice(0, 10)) {
+      lines.push(
+        `- ${s.namaBarang}: ${formatBeratGram(s.beratGram)} (${formatJenisSusutLabel(s.jenisSusut)}) · Rugi ${formatRupiah(s.estimasiKerugian)}`
+      );
+    }
   }
 
   if (options.includeRincianKategori && aggregate.categoryBreakdown.length > 0) {
@@ -1903,4 +2240,3 @@ export function formatRestockRokokCopyText(rokokAnalysis: RokokAnalysisResult): 
 
   return lines.join('\n').trim();
 }
-

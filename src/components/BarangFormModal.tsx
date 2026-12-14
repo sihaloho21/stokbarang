@@ -1,4 +1,4 @@
-import { AlertCircle, Flame, Lock, Plus, ShieldCheck, Tag, X } from 'lucide-react';
+import { AlertCircle, Flame, Lock, Plus, Scale, ShieldCheck, Tag, X } from 'lucide-react';
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BARANG_HARGA_MAX,
@@ -20,15 +20,21 @@ import {
   EceranRokokConfig,
   EceranRokokPreset,
   MAX_LOW_STOCK_THRESHOLD,
+  MAX_TIMBANG_ALERT_GRAM,
   MIN_PRODUCT_ALERT_THRESHOLD,
+  TIMBANG_GRAM_PER_KG,
+  WeightSaleUnitType,
   encodeKeteranganWithTags,
   formatAngka,
+  formatBeratGram,
   formatRupiah,
   hitungPenjualanItem,
   hitungSelisihHarga,
   matchEceranRokokPreset,
   normalizeBarangTags,
   normalizeSingleTag,
+  parseBeratDesimal,
+  toGramFromWeightUnit,
 } from '../types/inventory';
 
 interface BarangFormModalProps {
@@ -42,18 +48,47 @@ interface BarangFormModalProps {
   onOpenKoreksiHpp?: (item: BarangItem) => void;
 }
 
+const IKAN_NAME_KEYWORDS = [
+  'ikan',
+  'lele',
+  'nila',
+  'patin',
+  'gurame',
+  'gurami',
+  'mujair',
+  'mas',
+  'bawal',
+  'kakap',
+  'bandeng',
+  'tongkol',
+  'kerapu',
+  'gabus',
+  'udang',
+  'cumi',
+];
+
 function getInitialValues(editingItem: BarangItem | null): BarangFormValues {
   if (editingItem) {
     const cfg = editingItem.eceranConfig ?? null;
+    const isTimbang = Boolean(editingItem.timbangConfig);
     return {
       nama: editingItem.nama,
       hargaModal: String(editingItem.hargaModal),
       hargaJual: String(editingItem.hargaJual),
-      stok: String(editingItem.stok),
-      batasAlert: editingItem.batasAlert !== null ? String(editingItem.batasAlert) : '',
+      stok: isTimbang
+        ? String(editingItem.stok / TIMBANG_GRAM_PER_KG)
+        : String(editingItem.stok),
+      stokTimbangUnit: 'kg',
+      batasAlert:
+        editingItem.batasAlert !== null
+          ? isTimbang
+            ? String(editingItem.batasAlert / TIMBANG_GRAM_PER_KG)
+            : String(editingItem.batasAlert)
+          : '',
       keterangan: editingItem.keterangan,
       tags: editingItem.tags,
-      eceranEnabled: Boolean(cfg),
+      eceranEnabled: !isTimbang && Boolean(cfg),
+      timbangEnabled: isTimbang,
       isiPerBungkus: cfg ? String(cfg.isiPerBungkus) : '12',
       hargaBatang: cfg ? String(cfg.hargaBatang) : '',
       paketEnabled: Boolean(cfg && cfg.paketQty !== null && cfg.paketHarga !== null),
@@ -67,10 +102,12 @@ function getInitialValues(editingItem: BarangItem | null): BarangFormValues {
     hargaModal: '',
     hargaJual: '',
     stok: '',
+    stokTimbangUnit: 'kg',
     batasAlert: '',
     keterangan: '',
     tags: [],
     eceranEnabled: false,
+    timbangEnabled: false,
     isiPerBungkus: '12',
     hargaBatang: '',
     paketEnabled: false,
@@ -134,6 +171,12 @@ export function BarangFormModal({
     () => matchEceranRokokPreset(values.nama),
     [values.nama]
   );
+
+  const isFishNameDetected = useMemo(() => {
+    const lower = values.nama.trim().toLowerCase();
+    if (!lower) return false;
+    return IKAN_NAME_KEYWORDS.some((kw) => lower.includes(kw));
+  }, [values.nama]);
 
   if (!isOpen) return null;
 
@@ -330,6 +373,7 @@ export function BarangFormModal({
       ...prev,
       nama: prev.nama.trim() === '' ? preset.label : prev.nama,
       eceranEnabled: true,
+      timbangEnabled: false,
       isiPerBungkus: String(preset.isiPerBungkus),
       hargaBatang: String(preset.hargaBatang),
       paketEnabled: preset.paketQty !== null && preset.paketHarga !== null,
@@ -340,6 +384,25 @@ export function BarangFormModal({
     setErrors((prev) => ({
       ...prev,
       nama: prev.nama && values.nama.trim() === '' ? undefined : prev.nama,
+      isiPerBungkus: undefined,
+      hargaBatang: undefined,
+      paketQty: undefined,
+      paketHarga: undefined,
+      sisaBatang: undefined,
+      tags: undefined,
+    }));
+  }
+
+  function handleSelectMode(mode: 'reguler' | 'eceran' | 'timbang') {
+    setValues((prev) => ({
+      ...prev,
+      eceranEnabled: mode === 'eceran',
+      timbangEnabled: mode === 'timbang',
+    }));
+    setErrors((prev) => ({
+      ...prev,
+      stok: undefined,
+      batasAlert: undefined,
       isiPerBungkus: undefined,
       hargaBatang: undefined,
       paketQty: undefined,
@@ -389,37 +452,84 @@ export function BarangFormModal({
       nextErrors.hargaJual = 'Harga jual melebihi batas maksimal.';
     }
 
-    const stokNumber = parseNumericString(current.stok);
-    if (stokNumber === null) {
-      nextErrors.stok = 'Jumlah stok wajib diisi.';
-    } else if (!Number.isFinite(stokNumber)) {
-      nextErrors.stok = 'Stok harus berupa bilangan bulat yang valid.';
-    } else if (stokNumber < 0) {
-      nextErrors.stok = 'Stok tidak boleh negatif.';
-    } else if (!Number.isInteger(stokNumber)) {
-      nextErrors.stok = 'Stok harus berupa bilangan bulat (tanpa desimal).';
-    } else if (stokNumber > BARANG_STOK_MAX) {
-      nextErrors.stok = 'Jumlah stok melebihi batas maksimal.';
+    let stokNumber: number | null = null;
+    if (current.timbangEnabled) {
+      const parsedBerat = parseBeratDesimal(current.stok);
+      if (parsedBerat === null) {
+        nextErrors.stok = 'Jumlah berat stok wajib diisi.';
+      } else if (!Number.isFinite(parsedBerat) || parsedBerat < 0) {
+        nextErrors.stok = 'Berat stok tidak boleh negatif.';
+      } else if (
+        current.stokTimbangUnit === 'gram' &&
+        !Number.isInteger(parsedBerat)
+      ) {
+        nextErrors.stok = 'Untuk satuan gram, gunakan bilangan bulat.';
+      } else {
+        const gram =
+          parsedBerat === 0
+            ? 0
+            : toGramFromWeightUnit(parsedBerat, current.stokTimbangUnit);
+        if (parsedBerat > 0 && gram < 1) {
+          nextErrors.stok = 'Berat stok minimal 1 gram.';
+        } else if (gram > BARANG_STOK_MAX) {
+          nextErrors.stok = 'Berat stok melebihi batas maksimal (100.000 kg).';
+        } else {
+          stokNumber = gram;
+        }
+      }
+    } else {
+      const parsedStok = parseNumericString(current.stok);
+      if (parsedStok === null) {
+        nextErrors.stok = 'Jumlah stok wajib diisi.';
+      } else if (!Number.isFinite(parsedStok)) {
+        nextErrors.stok = 'Stok harus berupa bilangan bulat yang valid.';
+      } else if (parsedStok < 0) {
+        nextErrors.stok = 'Stok tidak boleh negatif.';
+      } else if (!Number.isInteger(parsedStok)) {
+        nextErrors.stok = 'Stok harus berupa bilangan bulat (tanpa desimal).';
+      } else if (parsedStok > BARANG_STOK_MAX) {
+        nextErrors.stok = 'Jumlah stok melebihi batas maksimal.';
+      } else {
+        stokNumber = parsedStok;
+      }
     }
 
     let parsedBatasAlert: number | null = null;
     if (current.batasAlert.trim()) {
-      const alertNumber = parseNumericString(current.batasAlert);
-      if (alertNumber === null || !Number.isFinite(alertNumber)) {
-        nextErrors.batasAlert = 'Batas alert harus berupa bilangan bulat yang valid.';
-      } else if (alertNumber < MIN_PRODUCT_ALERT_THRESHOLD) {
-        nextErrors.batasAlert = 'Batas alert tidak boleh negatif.';
-      } else if (!Number.isInteger(alertNumber)) {
-        nextErrors.batasAlert = 'Batas alert harus berupa bilangan bulat (tanpa desimal).';
-      } else if (alertNumber > MAX_LOW_STOCK_THRESHOLD) {
-        nextErrors.batasAlert = `Batas alert maksimal ${formatAngka(MAX_LOW_STOCK_THRESHOLD)} unit.`;
+      if (current.timbangEnabled) {
+        const alertKg = parseBeratDesimal(current.batasAlert);
+        if (alertKg === null || !Number.isFinite(alertKg)) {
+          nextErrors.batasAlert = 'Batas alert (kg) harus berupa angka yang valid.';
+        } else if (alertKg < 0) {
+          nextErrors.batasAlert = 'Batas alert tidak boleh negatif.';
+        } else {
+          const alertGram = Math.round(alertKg * TIMBANG_GRAM_PER_KG);
+          if (alertGram > MAX_TIMBANG_ALERT_GRAM) {
+            nextErrors.batasAlert = `Batas alert maksimal ${formatAngka(
+              Math.round(MAX_TIMBANG_ALERT_GRAM / TIMBANG_GRAM_PER_KG)
+            )} kg.`;
+          } else {
+            parsedBatasAlert = alertGram;
+          }
+        }
       } else {
-        parsedBatasAlert = alertNumber;
+        const alertNumber = parseNumericString(current.batasAlert);
+        if (alertNumber === null || !Number.isFinite(alertNumber)) {
+          nextErrors.batasAlert = 'Batas alert harus berupa bilangan bulat yang valid.';
+        } else if (alertNumber < MIN_PRODUCT_ALERT_THRESHOLD) {
+          nextErrors.batasAlert = 'Batas alert tidak boleh negatif.';
+        } else if (!Number.isInteger(alertNumber)) {
+          nextErrors.batasAlert = 'Batas alert harus berupa bilangan bulat (tanpa desimal).';
+        } else if (alertNumber > MAX_LOW_STOCK_THRESHOLD) {
+          nextErrors.batasAlert = `Batas alert maksimal ${formatAngka(MAX_LOW_STOCK_THRESHOLD)} unit.`;
+        } else {
+          parsedBatasAlert = alertNumber;
+        }
       }
     }
 
     let parsedEceranConfig: EceranRokokConfig | null = null;
-    if (current.eceranEnabled) {
+    if (current.eceranEnabled && !current.timbangEnabled) {
       const isiNum = parseNumericString(current.isiPerBungkus);
       if (
         isiNum === null ||
@@ -508,6 +618,7 @@ export function BarangFormModal({
       }
     }
 
+    const parsedTimbangConfig = current.timbangEnabled ? { unit: 'kg' as const } : null;
     const normalizedTags = normalizeBarangTags(current.tags);
     if (current.tags.length > BARANG_TAG_MAX_COUNT) {
       nextErrors.tags = `Maksimal ${BARANG_TAG_MAX_COUNT} tag per barang.`;
@@ -517,10 +628,11 @@ export function BarangFormModal({
         normalizedTags,
         BARANG_KETERANGAN_MAX_LENGTH,
         parsedBatasAlert,
-        parsedEceranConfig
+        parsedEceranConfig,
+        parsedTimbangConfig
       ).worstCaseTooLong
     ) {
-      nextErrors.tags = `Gabungan keterangan, pengaturan eceran, batas alert, dan tag melebihi batas ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`;
+      nextErrors.tags = `Gabungan keterangan, pengaturan mode, batas alert, dan tag melebihi batas ${BARANG_KETERANGAN_MAX_LENGTH} karakter.`;
     }
 
     if (
@@ -544,6 +656,7 @@ export function BarangFormModal({
         keterangan: current.keterangan.trim(),
         tags: normalizedTags,
         eceranConfig: parsedEceranConfig,
+        timbangConfig: parsedTimbangConfig,
       },
     };
   }
@@ -666,7 +779,7 @@ export function BarangFormModal({
                 <span>{errors.nama}</span>
               </p>
             )}
-            {detectedPreset && !values.eceranEnabled && (
+              {detectedPreset && !values.eceranEnabled && (
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs">
                 <span className="text-emerald-900">
                   Preset eceran <strong>{detectedPreset.label}</strong> tersedia (
@@ -688,6 +801,93 @@ export function BarangFormModal({
                 </button>
               </div>
             )}
+            {isFishNameDetected && !values.timbangEnabled && !values.eceranEnabled && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs">
+                <span className="text-sky-900">
+                  Produk ikan segar terdeteksi. Aktifkan mode timbangan untuk jual per kg, ons, &amp; gram?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectMode('timbang')}
+                  className="inline-flex min-h-[28px] shrink-0 items-center rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
+                >
+                  Aktifkan Timbangan
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <span className="mb-2 block text-xs font-semibold text-slate-700">
+              Mode Penjualan Produk
+            </span>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => handleSelectMode('reguler')}
+                className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                  !values.eceranEnabled && !values.timbangEnabled
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-xs font-semibold">Reguler (Satuan)</div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  Jual per pcs / bungkus
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectMode('eceran')}
+                className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                  values.eceranEnabled
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-1 text-xs font-semibold">
+                  <Flame className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  <span>Rokok Eceran</span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  Bungkus &amp; batang
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectMode('timbang')}
+                className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                  values.timbangEnabled
+                    ? 'border-sky-600 bg-sky-50 text-sky-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-1 text-xs font-semibold">
+                  <Scale className="h-3.5 w-3.5 text-sky-700" aria-hidden="true" />
+                  <span>Timbangan / Ikan</span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  Kg, ons, &amp; gram
+                </div>
+              </button>
+            </div>
+            {values.timbangEnabled && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-white px-3 py-2 text-xs text-sky-900">
+                <span>
+                  Harga Modal &amp; Jual dicatat per <strong>1 Kg</strong>. Penjualan kasir mendukung <strong>kg, ons, dan gram</strong>.
+                </span>
+                {!values.tags.some((t) => t.toLowerCase() === 'ikan segar') && (
+                  <button
+                    type="button"
+                    onClick={() => handleAddSuggestedTag('Ikan Segar')}
+                    className="inline-flex items-center gap-1 rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-800 hover:bg-sky-100"
+                  >
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                    <span>Tag Ikan Segar</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -698,10 +898,14 @@ export function BarangFormModal({
               >
                 <span>
                   {isEditMode
-                    ? 'WAC / HPP Modal'
-                    : values.eceranEnabled
-                      ? 'Harga Modal / Bungkus (Rp)'
-                      : 'Harga Modal (Rp)'}
+                    ? values.timbangEnabled
+                      ? 'WAC / HPP Modal / Kg'
+                      : 'WAC / HPP Modal'
+                    : values.timbangEnabled
+                      ? 'Harga Modal / Kg (Rp)'
+                      : values.eceranEnabled
+                        ? 'Harga Modal / Bungkus (Rp)'
+                        : 'Harga Modal (Rp)'}
                 </span>
                 {isEditMode ? (
                   <Lock className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
@@ -715,7 +919,10 @@ export function BarangFormModal({
                     id="input-harga-modal"
                     className="flex min-h-[42px] items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-sm font-semibold text-slate-700 tabular-nums"
                   >
-                    <span>{formatRupiah(editingItem.hargaModal)}</span>
+                    <span>
+                      {formatRupiah(editingItem.hargaModal)}
+                      {values.timbangEnabled ? '/kg' : ''}
+                    </span>
                     <span className="font-sans text-[11px] font-medium text-slate-500">
                       Protected
                     </span>
@@ -742,7 +949,7 @@ export function BarangFormModal({
                     inputMode="numeric"
                     value={values.hargaModal}
                     onChange={(e) => handleFieldChange('hargaModal', e.target.value)}
-                    placeholder="Contoh: 26000"
+                    placeholder={values.timbangEnabled ? 'Contoh: 24000' : 'Contoh: 26000'}
                     aria-invalid={Boolean(errors.hargaModal)}
                     aria-describedby={errors.hargaModal ? 'error-harga-modal' : undefined}
                     className={`min-h-[42px] w-full rounded-lg border px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:outline-none ${
@@ -770,7 +977,11 @@ export function BarangFormModal({
                 htmlFor="input-harga-jual"
                 className="mb-1.5 block text-sm font-medium text-slate-700"
               >
-                {values.eceranEnabled ? 'Harga Jual / Bungkus (Rp)' : 'Harga Jual (Rp)'}{' '}
+                {values.timbangEnabled
+                  ? 'Harga Jual / Kg (Rp)'
+                  : values.eceranEnabled
+                    ? 'Harga Jual / Bungkus (Rp)'
+                    : 'Harga Jual (Rp)'}{' '}
                 <span className="text-red-600">*</span>
               </label>
               <input
@@ -779,7 +990,7 @@ export function BarangFormModal({
                 inputMode="numeric"
                 value={values.hargaJual}
                 onChange={(e) => handleFieldChange('hargaJual', e.target.value)}
-                placeholder="Contoh: 30000"
+                placeholder={values.timbangEnabled ? 'Contoh: 32000' : 'Contoh: 30000'}
                 aria-invalid={Boolean(errors.hargaJual)}
                 aria-describedby={errors.hargaJual ? 'error-harga-jual' : undefined}
                 className={`min-h-[42px] w-full rounded-lg border px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:outline-none ${
@@ -804,9 +1015,11 @@ export function BarangFormModal({
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-600">
-                {values.eceranEnabled
-                  ? 'Selisih Harga per Bungkus (Harga Jual − Modal)'
-                  : 'Selisih Harga Otomatis (Harga Jual − Modal)'}
+                {values.timbangEnabled
+                  ? 'Selisih Untung per Kg (Harga Jual − Modal)'
+                  : values.eceranEnabled
+                    ? 'Selisih Harga per Bungkus (Harga Jual − Modal)'
+                    : 'Selisih Harga Otomatis (Harga Jual − Modal)'}
               </span>
               <span
                 className={`font-mono text-sm font-semibold tabular-nums ${
@@ -820,6 +1033,7 @@ export function BarangFormModal({
                 }`}
               >
                 {previewSelisih !== null ? formatRupiah(previewSelisih) : 'Rp 0'}
+                {values.timbangEnabled ? '/kg' : ''}
               </span>
             </div>
           </div>
@@ -830,24 +1044,80 @@ export function BarangFormModal({
                 htmlFor="input-stok-barang"
                 className="mb-1.5 block text-sm font-medium text-slate-700"
               >
-                {values.eceranEnabled ? 'Jumlah Stok (Bungkus Utuh)' : 'Jumlah Stok'}{' '}
+                {values.timbangEnabled
+                  ? 'Jumlah Berat Stok'
+                  : values.eceranEnabled
+                    ? 'Jumlah Stok (Bungkus Utuh)'
+                    : 'Jumlah Stok'}{' '}
                 <span className="text-red-600">*</span>
               </label>
-              <input
-                id="input-stok-barang"
-                type="text"
-                inputMode="numeric"
-                value={values.stok}
-                onChange={(e) => handleFieldChange('stok', e.target.value)}
-                placeholder="Contoh: 25"
-                aria-invalid={Boolean(errors.stok)}
-                aria-describedby={errors.stok ? 'error-stok-barang' : undefined}
-                className={`min-h-[42px] w-full rounded-lg border px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:outline-none ${
-                  errors.stok
-                    ? 'border-red-500 focus:border-red-600 focus:ring-red-500/15'
-                    : 'border-slate-200 focus:border-emerald-600 focus:ring-emerald-600/15'
-                }`}
-              />
+              {values.timbangEnabled ? (
+                <>
+                  <div className="flex gap-2">
+                    <input
+                      id="input-stok-barang"
+                      type="text"
+                      inputMode={values.stokTimbangUnit === 'gram' ? 'numeric' : 'decimal'}
+                      value={values.stok}
+                      onChange={(e) => handleFieldChange('stok', e.target.value)}
+                      placeholder={values.stokTimbangUnit === 'gram' ? 'Contoh: 5000' : 'Contoh: 15,5'}
+                      aria-invalid={Boolean(errors.stok)}
+                      aria-describedby={errors.stok ? 'error-stok-barang' : undefined}
+                      className={`min-h-[42px] min-w-0 flex-1 rounded-lg border px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:outline-none ${
+                        errors.stok
+                          ? 'border-red-500 focus:border-red-600 focus:ring-red-500/15'
+                          : 'border-slate-200 focus:border-emerald-600 focus:ring-emerald-600/15'
+                      }`}
+                    />
+                    <select
+                      aria-label="Satuan berat stok"
+                      value={values.stokTimbangUnit}
+                      onChange={(e) => {
+                        setValues((prev) => ({
+                          ...prev,
+                          stokTimbangUnit: e.target.value as WeightSaleUnitType,
+                        }));
+                        setErrors((prev) => ({ ...prev, stok: undefined }));
+                      }}
+                      className="min-h-[42px] w-24 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 text-sm font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                    >
+                      <option value="kg">kg</option>
+                      <option value="ons">ons</option>
+                      <option value="gram">gram</option>
+                    </select>
+                  </div>
+                  {(() => {
+                    const parsed = parseBeratDesimal(values.stok);
+                    if (parsed !== null && parsed > 0) {
+                      const gram = toGramFromWeightUnit(parsed, values.stokTimbangUnit);
+                      if (gram > 0) {
+                        return (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            Tersimpan: <span className="font-mono font-medium text-slate-700">{formatBeratGram(gram)}</span> ({formatAngka(gram)} g)
+                          </p>
+                        );
+                      }
+                    }
+                    return null;
+                  })()}
+                </>
+              ) : (
+                <input
+                  id="input-stok-barang"
+                  type="text"
+                  inputMode="numeric"
+                  value={values.stok}
+                  onChange={(e) => handleFieldChange('stok', e.target.value)}
+                  placeholder="Contoh: 25"
+                  aria-invalid={Boolean(errors.stok)}
+                  aria-describedby={errors.stok ? 'error-stok-barang' : undefined}
+                  className={`min-h-[42px] w-full rounded-lg border px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:outline-none ${
+                    errors.stok
+                      ? 'border-red-500 focus:border-red-600 focus:ring-red-500/15'
+                      : 'border-slate-200 focus:border-emerald-600 focus:ring-emerald-600/15'
+                  }`}
+                />
+              )}
               {errors.stok && (
                 <p
                   id="error-stok-barang"
@@ -865,17 +1135,21 @@ export function BarangFormModal({
                 htmlFor="input-batas-alert-barang"
                 className="mb-1.5 block text-sm font-medium text-slate-700"
               >
-                {values.eceranEnabled ? 'Batas Alert Stok (Bungkus)' : 'Batas Alert Stok'}{' '}
+                {values.timbangEnabled
+                  ? 'Batas Alert Stok (Kg)'
+                  : values.eceranEnabled
+                    ? 'Batas Alert Stok (Bungkus)'
+                    : 'Batas Alert Stok'}{' '}
                 <span className="text-xs font-normal text-slate-400">(opsional)</span>
               </label>
               <input
                 id="input-batas-alert-barang"
                 type="text"
-                inputMode="numeric"
+                inputMode={values.timbangEnabled ? 'decimal' : 'numeric'}
                 value={values.batasAlert}
                 onChange={(e) => handleFieldChange('batasAlert', e.target.value)}
                 placeholder={`Default: ${formatAngka(defaultLowStockThreshold)} ${
-                  values.eceranEnabled ? 'bungkus' : 'unit'
+                  values.timbangEnabled ? 'kg' : values.eceranEnabled ? 'bungkus' : 'unit'
                 }`}
                 aria-invalid={Boolean(errors.batasAlert)}
                 aria-describedby={
@@ -898,52 +1172,23 @@ export function BarangFormModal({
                 </p>
               ) : (
                 <p id="help-batas-alert-barang" className="mt-1.5 text-[11px] text-slate-500">
-                  {values.eceranEnabled
-                    ? `Dihitung dari stok bungkus utuh (default ${formatAngka(defaultLowStockThreshold)} bks).`
-                    : `Kosongkan untuk ikut default (${formatAngka(defaultLowStockThreshold)} unit), atau isi 0 untuk alert saat habis saja.`}
+                  {values.timbangEnabled
+                    ? `Bisa desimal dalam kg, misal 2,5 kg (default ${formatAngka(defaultLowStockThreshold)} kg).`
+                    : values.eceranEnabled
+                      ? `Dihitung dari stok bungkus utuh (default ${formatAngka(defaultLowStockThreshold)} bks).`
+                      : `Kosongkan untuk ikut default (${formatAngka(defaultLowStockThreshold)} unit), atau isi 0 untuk alert saat habis saja.`}
                 </p>
               )}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-            <label className="flex cursor-pointer items-start gap-3">
-              <input
-                type="checkbox"
-                checked={values.eceranEnabled}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setValues((prev) => ({
-                    ...prev,
-                    eceranEnabled: checked,
-                  }));
-                  if (!checked) {
-                    setErrors((prev) => ({
-                      ...prev,
-                      isiPerBungkus: undefined,
-                      hargaBatang: undefined,
-                      paketQty: undefined,
-                      paketHarga: undefined,
-                      sisaBatang: undefined,
-                      tags: undefined,
-                    }));
-                  }
-                }}
-                className="mt-0.5 h-4 w-4 cursor-pointer rounded border-slate-300 accent-emerald-600 focus-visible:outline-2 focus-visible:outline-emerald-600"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-                  <Flame className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                  <span>Mode Eceran Rokok (Per Batang &amp; Bungkus)</span>
-                </div>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Aktifkan untuk mencatat stok per bungkus dan sisa batang terbuka, serta menghitung harga eceran bertingkat otomatis di kasir.
-                </p>
+          {values.eceranEnabled && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                <Flame className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                <span>Pengaturan Eceran Rokok (Per Batang &amp; Bungkus)</span>
               </div>
-            </label>
-
-            {values.eceranEnabled && (
-              <div className="mt-4 space-y-3.5 border-t border-slate-200 pt-3.5">
+              <div className="mt-3 space-y-3.5 border-t border-slate-200 pt-3.5">
                 <div>
                   <p className="mb-1.5 text-[11px] font-medium text-slate-600">
                     Pilih Preset Cepat Merek Rokok:
@@ -1191,8 +1436,8 @@ export function BarangFormModal({
                   </div>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           <div>
             <div className="mb-1.5 flex items-center justify-between gap-2">

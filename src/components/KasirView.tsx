@@ -17,8 +17,13 @@ import {
   DEFAULT_LOW_STOCK_THRESHOLD,
   PenjualanItem,
   SaleSatuanType,
+  TIMBANG_GRAM_PER_KG,
+  TIMBANG_GRAM_PER_ONS,
+  WeightSaleUnitType,
   decodeSaleCatatan,
   formatAngka,
+  formatAngkaDesimal,
+  formatBeratGram,
   formatEceranRateSummary,
   formatRupiah,
   formatSaleQtyDisplay,
@@ -32,6 +37,9 @@ import {
   hitungRingkasanPenjualan,
   hitungSelisihHarga,
   isSameLocalDate,
+  isWeightUnit,
+  parseBeratDesimal,
+  toGramFromWeightUnit,
 } from '../types/inventory';
 import { ApprovedVoiceEntry, VoiceKasirPanel } from './VoiceKasirPanel';
 
@@ -115,7 +123,7 @@ export function KasirView({
     return () => window.clearTimeout(timer);
   }, [voiceAppliedNotice]);
 
-  // Bersihkan pilihan jika barang dihapus atau seluruh stok (bungkus & batang) habis
+  // Bersihkan pilihan jika barang dihapus atau seluruh stok habis
   useEffect(() => {
     const validMap = new Map(items.map((item) => [item.id, item]));
     setSelectedCartMap((prev) => {
@@ -127,9 +135,23 @@ export function KasirView({
           changed = true;
           continue;
         }
+        if (item.timbangConfig) {
+          if (!isWeightUnit(sel.satuan)) {
+            changed = true;
+            next[id] = { ...sel, satuan: 'kg' };
+            continue;
+          }
+          next[id] = sel;
+          continue;
+        }
         if (item.eceranConfig && sel.satuan === 'bungkus' && item.stok <= 0) {
           changed = true;
           next[id] = { ...sel, satuan: 'batang' };
+          continue;
+        }
+        if (item.eceranConfig && sel.satuan !== 'batang' && sel.satuan !== 'bungkus') {
+          changed = true;
+          next[id] = { ...sel, satuan: item.stok <= 0 ? 'batang' : 'bungkus' };
           continue;
         }
         if (!item.eceranConfig && sel.satuan !== 'bungkus') {
@@ -229,23 +251,61 @@ export function KasirView({
     for (const [barangId, sel] of Object.entries(selectedCartMap)) {
       const item = itemMap.get(barangId);
       if (!item) continue;
+      const isTimbang = Boolean(item.timbangConfig);
       const isEceran = Boolean(item.eceranConfig);
-      const satuan: SaleSatuanType = isEceran ? sel.satuan : 'bungkus';
-      const maxQty = isEceran
-        ? satuan === 'batang'
-          ? getTotalBatang(item)
-          : item.stok
-        : item.stok;
-      const parsedQty = parseJumlah(sel.qtyRaw);
-      const isValidQty =
-        parsedQty !== null &&
-        Number.isInteger(parsedQty) &&
-        parsedQty > 0 &&
-        parsedQty <= maxQty;
-      const safeQty =
-        parsedQty !== null && Number.isInteger(parsedQty) && parsedQty > 0
-          ? parsedQty
-          : 0;
+      const satuan: SaleSatuanType = isTimbang
+        ? isWeightUnit(sel.satuan)
+          ? sel.satuan
+          : 'kg'
+        : isEceran
+          ? sel.satuan === 'batang' || sel.satuan === 'bungkus'
+            ? sel.satuan
+            : 'batang'
+          : 'bungkus';
+
+      const maxQty = isTimbang
+        ? satuan === 'kg'
+          ? item.stok / TIMBANG_GRAM_PER_KG
+          : satuan === 'ons'
+            ? item.stok / TIMBANG_GRAM_PER_ONS
+            : item.stok
+        : isEceran
+          ? satuan === 'batang'
+            ? getTotalBatang(item)
+            : item.stok
+          : item.stok;
+
+      const parsedQty = isTimbang
+        ? parseBeratDesimal(sel.qtyRaw)
+        : parseJumlah(sel.qtyRaw);
+
+      let isValidQty = false;
+      let safeQty = 0;
+
+      if (isTimbang) {
+        const weightUnit = satuan as WeightSaleUnitType;
+        const gram =
+          parsedQty !== null && parsedQty > 0
+            ? toGramFromWeightUnit(parsedQty, weightUnit)
+            : 0;
+        isValidQty =
+          parsedQty !== null &&
+          parsedQty > 0 &&
+          (weightUnit !== 'gram' || Number.isInteger(parsedQty)) &&
+          gram >= 1 &&
+          gram <= item.stok;
+        safeQty = parsedQty !== null && parsedQty > 0 ? parsedQty : 0;
+      } else {
+        isValidQty =
+          parsedQty !== null &&
+          Number.isInteger(parsedQty) &&
+          parsedQty > 0 &&
+          parsedQty <= maxQty;
+        safeQty =
+          parsedQty !== null && Number.isInteger(parsedQty) && parsedQty > 0
+            ? parsedQty
+            : 0;
+      }
 
       const calc = hitungPenjualanItem({
         hargaModal: item.hargaModal,
@@ -253,6 +313,7 @@ export function KasirView({
         qty: safeQty,
         satuan,
         eceranConfig: item.eceranConfig,
+        timbangConfig: item.timbangConfig,
       });
 
       list.push({
@@ -276,12 +337,25 @@ export function KasirView({
     let totalBungkus = 0;
     let totalBatang = 0;
     let totalPlain = 0;
+    let totalGram = 0;
     let hasEceran = false;
+    let hasTimbang = false;
     let totalJual = 0;
     let totalKeuntungan = 0;
 
     for (const entry of selectedEntries) {
-      if (entry.parsedQty !== null && Number.isInteger(entry.parsedQty) && entry.parsedQty > 0) {
+      if (entry.item.timbangConfig) {
+        hasTimbang = true;
+        if (entry.parsedQty !== null && entry.parsedQty > 0) {
+          totalGram += entry.calc.qtyBatang;
+          totalJual += entry.subtotal;
+          totalKeuntungan += entry.profit;
+        }
+      } else if (
+        entry.parsedQty !== null &&
+        Number.isInteger(entry.parsedQty) &&
+        entry.parsedQty > 0
+      ) {
         totalUnit += entry.parsedQty;
         if (entry.item.eceranConfig) {
           hasEceran = true;
@@ -299,17 +373,19 @@ export function KasirView({
     }
 
     let unitSummaryLabel = `${formatAngka(totalUnit)} unit`;
-    if (hasEceran) {
+    if (hasEceran || hasTimbang) {
       const parts: string[] = [];
       if (totalBungkus > 0) parts.push(`${formatAngka(totalBungkus)} bks`);
       if (totalBatang > 0) parts.push(`${formatAngka(totalBatang)} btg`);
       if (totalPlain > 0) parts.push(`${formatAngka(totalPlain)} unit`);
+      if (totalGram > 0) parts.push(formatBeratGram(totalGram));
       unitSummaryLabel = parts.length > 0 ? parts.join(' · ') : '0 item';
     }
 
     return {
       totalJenis: selectedEntries.length,
       totalUnit,
+      totalGram,
       unitSummaryLabel,
       totalJual,
       totalKeuntungan,
@@ -337,17 +413,47 @@ export function KasirView({
   }
 
   function getItemMaxQty(item: BarangItem, satuan: SaleSatuanType): number {
+    if (item.timbangConfig) {
+      if (satuan === 'kg') return item.stok / TIMBANG_GRAM_PER_KG;
+      if (satuan === 'ons') return item.stok / TIMBANG_GRAM_PER_ONS;
+      return item.stok;
+    }
     if (!item.eceranConfig) return item.stok;
     return satuan === 'batang' ? getTotalBatang(item) : item.stok;
   }
 
   function handleSelectProduct(item: BarangItem) {
     if (getTotalBatang(item) <= 0) return;
+    if (item.timbangConfig) {
+      const defaultQty =
+        item.stok >= TIMBANG_GRAM_PER_KG
+          ? '1'
+          : String(Math.round((item.stok / TIMBANG_GRAM_PER_KG) * 1000) / 1000);
+      setSelectedCartMap((prev) => {
+        if (prev[item.id] !== undefined) return prev;
+        return { ...prev, [item.id]: { qtyRaw: defaultQty, satuan: 'kg' } };
+      });
+      clearErrorsForItem(item.id);
+      return;
+    }
     const defaultSatuan: SaleSatuanType = item.eceranConfig ? 'batang' : 'bungkus';
     setSelectedCartMap((prev) => {
       if (prev[item.id] !== undefined) return prev;
       return { ...prev, [item.id]: { qtyRaw: '1', satuan: defaultSatuan } };
     });
+    clearErrorsForItem(item.id);
+  }
+
+  function handleSelectWeightPreset(
+    item: BarangItem,
+    qtyRaw: string,
+    satuan: WeightSaleUnitType
+  ) {
+    if (!item.timbangConfig || item.stok <= 0) return;
+    setSelectedCartMap((prev) => ({
+      ...prev,
+      [item.id]: { qtyRaw, satuan },
+    }));
     clearErrorsForItem(item.id);
   }
 
@@ -362,6 +468,48 @@ export function KasirView({
   }
 
   function handleChangeSatuan(item: BarangItem, nextSatuan: SaleSatuanType) {
+    if (item.timbangConfig) {
+      if (!isWeightUnit(nextSatuan)) return;
+      setSelectedCartMap((prev) => {
+        const existing = prev[item.id];
+        if (!existing) return prev;
+        const oldUnit: WeightSaleUnitType = isWeightUnit(existing.satuan)
+          ? existing.satuan
+          : 'kg';
+        if (oldUnit === nextSatuan) return prev;
+        const parsed = parseBeratDesimal(existing.qtyRaw);
+        const maxForNext = getItemMaxQty(item, nextSatuan);
+        let nextQtyRaw = existing.qtyRaw;
+        if (parsed !== null && parsed > 0) {
+          const gram = toGramFromWeightUnit(parsed, oldUnit);
+          let converted =
+            nextSatuan === 'kg'
+              ? Math.round((gram / TIMBANG_GRAM_PER_KG) * 1000) / 1000
+              : nextSatuan === 'ons'
+                ? Math.round((gram / TIMBANG_GRAM_PER_ONS) * 100) / 100
+                : Math.round(gram);
+          if (converted > maxForNext) {
+            converted =
+              nextSatuan === 'gram'
+                ? Math.floor(maxForNext)
+                : Math.floor(maxForNext * 1000) / 1000;
+          }
+          if (converted > 0) {
+            nextQtyRaw = String(converted);
+          }
+        }
+        return {
+          ...prev,
+          [item.id]: {
+            qtyRaw: nextQtyRaw,
+            satuan: nextSatuan,
+          },
+        };
+      });
+      clearErrorsForItem(item.id);
+      return;
+    }
+
     if (!item.eceranConfig) return;
     if (nextSatuan === 'bungkus' && item.stok <= 0) return;
     setSelectedCartMap((prev) => {
@@ -386,6 +534,36 @@ export function KasirView({
 
   function handleStepQuantity(item: BarangItem, delta: number) {
     const sel = selectedCartMap[item.id];
+    if (item.timbangConfig) {
+      const satuan: WeightSaleUnitType = isWeightUnit(sel?.satuan) ? sel.satuan : 'kg';
+      const stepSize = satuan === 'kg' ? 0.5 : satuan === 'ons' ? 1 : 100;
+      const maxQty = getItemMaxQty(item, satuan);
+      const currentParsed = parseBeratDesimal(sel?.qtyRaw ?? '0');
+      const currentNum =
+        currentParsed !== null && currentParsed >= 0 ? currentParsed : 0;
+      const nextRaw = currentNum + delta * stepSize;
+      const nextNum =
+        satuan === 'gram'
+          ? Math.round(nextRaw)
+          : Math.round(nextRaw * 1000) / 1000;
+
+      if (nextNum <= 0) {
+        handleRemoveSelected(item.id);
+        return;
+      }
+
+      const clamped =
+        satuan === 'gram'
+          ? Math.min(nextNum, Math.floor(maxQty))
+          : Math.min(nextNum, Math.floor(maxQty * 1000) / 1000);
+      setSelectedCartMap((prev) => ({
+        ...prev,
+        [item.id]: { qtyRaw: String(clamped), satuan },
+      }));
+      clearErrorsForItem(item.id);
+      return;
+    }
+
     const satuan: SaleSatuanType = item.eceranConfig ? sel?.satuan ?? 'batang' : 'bungkus';
     const maxQty = getItemMaxQty(item, satuan);
     const currentRaw = sel?.qtyRaw ?? '0';
@@ -413,7 +591,11 @@ export function KasirView({
     setSelectedCartMap((prev) => {
       const existing = prev[barangId];
       const item = itemMap.get(barangId);
-      const fallbackSatuan: SaleSatuanType = item?.eceranConfig ? 'batang' : 'bungkus';
+      const fallbackSatuan: SaleSatuanType = item?.timbangConfig
+        ? 'kg'
+        : item?.eceranConfig
+          ? 'batang'
+          : 'bungkus';
       return {
         ...prev,
         [barangId]: {
@@ -443,6 +625,51 @@ export function KasirView({
         if (!item) continue;
         const totalBatang = getTotalBatang(item);
         if (totalBatang <= 0) continue;
+
+        if (item.timbangConfig) {
+          const incomingSatuan: WeightSaleUnitType = isWeightUnit(entry.satuan)
+            ? entry.satuan
+            : 'kg';
+          const incomingGram = toGramFromWeightUnit(entry.jumlah, incomingSatuan);
+          if (incomingGram < 1) continue;
+          const existing = next[entry.barangId];
+          if (!existing) {
+            const clampedGram = Math.min(incomingGram, item.stok);
+            const displayQty =
+              incomingSatuan === 'gram'
+                ? Math.round(clampedGram)
+                : incomingSatuan === 'ons'
+                  ? Math.round((clampedGram / TIMBANG_GRAM_PER_ONS) * 100) / 100
+                  : Math.round((clampedGram / TIMBANG_GRAM_PER_KG) * 1000) / 1000;
+            if (displayQty > 0) {
+              next[entry.barangId] = { qtyRaw: String(displayQty), satuan: incomingSatuan };
+              appliedCount += 1;
+            }
+          } else {
+            const existingSatuan: WeightSaleUnitType = isWeightUnit(existing.satuan)
+              ? existing.satuan
+              : 'kg';
+            const existingParsed = parseBeratDesimal(existing.qtyRaw);
+            const existingGram =
+              existingParsed !== null && existingParsed > 0
+                ? toGramFromWeightUnit(existingParsed, existingSatuan)
+                : 0;
+            const mergedGram = Math.min(existingGram + incomingGram, item.stok);
+            const targetUnit: WeightSaleUnitType =
+              existingSatuan === incomingSatuan ? incomingSatuan : 'kg';
+            const mergedQty =
+              targetUnit === 'gram'
+                ? Math.round(mergedGram)
+                : targetUnit === 'ons'
+                  ? Math.round((mergedGram / TIMBANG_GRAM_PER_ONS) * 100) / 100
+                  : Math.round((mergedGram / TIMBANG_GRAM_PER_KG) * 1000) / 1000;
+            if (mergedQty > 0) {
+              next[entry.barangId] = { qtyRaw: String(mergedQty), satuan: targetUnit };
+              appliedCount += 1;
+            }
+          }
+          continue;
+        }
 
         const incomingSatuan: SaleSatuanType = item.eceranConfig
           ? entry.satuan ?? (item.stok <= 0 ? 'batang' : 'bungkus')
@@ -528,6 +755,28 @@ export function KasirView({
       const totalBatang = getTotalBatang(item);
       if (totalBatang <= 0) {
         nextItemErrors[item.id] = 'Stok barang ini sedang habis.';
+      } else if (item.timbangConfig) {
+        const weightUnit: WeightSaleUnitType = isWeightUnit(satuan) ? satuan : 'kg';
+        if (parsedQty === null) {
+          nextItemErrors[item.id] = 'Berat timbangan wajib diisi.';
+        } else if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+          nextItemErrors[item.id] = 'Berat timbangan harus lebih dari 0.';
+        } else if (weightUnit === 'gram' && !Number.isInteger(parsedQty)) {
+          nextItemErrors[item.id] = 'Jumlah gram harus bilangan bulat.';
+        } else {
+          const neededGram = toGramFromWeightUnit(parsedQty, weightUnit);
+          if (neededGram < 1) {
+            nextItemErrors[item.id] = 'Berat minimal 1 gram.';
+          } else if (neededGram > item.stok) {
+            nextItemErrors[item.id] = `Melebihi stok tersedia (${formatBeratGram(item.stok)}).`;
+          } else {
+            validEntries.push({
+              barangId: item.id,
+              jumlah: parsedQty,
+              satuan: weightUnit,
+            });
+          }
+        }
       } else if (item.eceranConfig && satuan === 'bungkus' && item.stok <= 0) {
         nextItemErrors[item.id] = 'Stok bungkus utuh habis, pilih satuan Batang.';
       } else if (parsedQty === null) {
@@ -587,14 +836,40 @@ export function KasirView({
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <p className="text-xs font-medium text-slate-500">Total Barang Terjual</p>
             <p className="mt-2 font-mono text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
-              {formatAngka(ringkasanPenjualan.totalUnitTerjual)}
+              {ringkasanPenjualan.totalUnitTerjual > 0 ||
+              ringkasanPenjualan.totalGramTerjual <= 0
+                ? formatAngka(ringkasanPenjualan.totalUnitTerjual)
+                : formatBeratGram(ringkasanPenjualan.totalGramTerjual)}
             </p>
+            {ringkasanPenjualan.totalUnitTerjual > 0 &&
+              ringkasanPenjualan.totalGramTerjual > 0 && (
+                <p className="mt-0.5 font-mono text-xs font-medium text-emerald-700 tabular-nums">
+                  + {formatBeratGram(ringkasanPenjualan.totalGramTerjual)} timbangan
+                </p>
+              )}
             <p className="mt-1.5 text-xs text-slate-500">
               Hari ini:{' '}
-              <span className="font-mono font-medium text-slate-700 tabular-nums">
-                {formatAngka(ringkasanPenjualan.unitTerjualHariIni)}
-              </span>{' '}
-              unit
+              {ringkasanPenjualan.unitTerjualHariIni > 0 ||
+              ringkasanPenjualan.gramTerjualHariIni <= 0 ? (
+                <>
+                  <span className="font-mono font-medium text-slate-700 tabular-nums">
+                    {formatAngka(ringkasanPenjualan.unitTerjualHariIni)}
+                  </span>{' '}
+                  unit
+                  {ringkasanPenjualan.gramTerjualHariIni > 0 && (
+                    <>
+                      {' · '}
+                      <span className="font-mono font-medium text-slate-700 tabular-nums">
+                        {formatBeratGram(ringkasanPenjualan.gramTerjualHariIni)}
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="font-mono font-medium text-slate-700 tabular-nums">
+                  {formatBeratGram(ringkasanPenjualan.gramTerjualHariIni)}
+                </span>
+              )}
             </p>
           </div>
 
@@ -883,12 +1158,28 @@ export function KasirView({
                   {filteredProducts.map((item) => {
                     const sel = selectedCartMap[item.id];
                     const isSelected = sel !== undefined;
-                    const cfg = item.eceranConfig ?? null;
-                    const activeSatuan: SaleSatuanType = cfg ? sel?.satuan ?? 'batang' : 'bungkus';
+                    const timbangCfg = item.timbangConfig ?? null;
+                    const cfg = timbangCfg ? null : item.eceranConfig ?? null;
+                    const activeSatuan: SaleSatuanType = timbangCfg
+                      ? isWeightUnit(sel?.satuan)
+                        ? sel.satuan
+                        : 'kg'
+                      : cfg
+                        ? sel?.satuan === 'batang' || sel?.satuan === 'bungkus'
+                          ? sel.satuan
+                          : 'batang'
+                        : 'bungkus';
                     const rawQty = sel?.qtyRaw ?? '';
-                    const parsedQty = isSelected ? parseJumlah(rawQty) : 0;
-                    const numericQty =
-                      parsedQty !== null && Number.isInteger(parsedQty) && parsedQty >= 0
+                    const parsedQty = isSelected
+                      ? timbangCfg
+                        ? parseBeratDesimal(rawQty)
+                        : parseJumlah(rawQty)
+                      : 0;
+                    const numericQty = timbangCfg
+                      ? parsedQty !== null && parsedQty >= 0
+                        ? parsedQty
+                        : 0
+                      : parsedQty !== null && Number.isInteger(parsedQty) && parsedQty >= 0
                         ? parsedQty
                         : 0;
                     const maxQty = getItemMaxQty(item, activeSatuan);
@@ -899,18 +1190,21 @@ export function KasirView({
                     const isLowStock = stockStatus === 'menipis';
 
                     const liveCalc =
-                      isSelected && cfg && numericQty > 0
+                      isSelected && (cfg || timbangCfg) && numericQty > 0
                         ? hitungPenjualanItem({
                             hargaModal: item.hargaModal,
                             hargaJual: item.hargaJual,
                             qty: numericQty,
                             satuan: activeSatuan,
                             eceranConfig: cfg,
+                            timbangConfig: timbangCfg,
                           })
                         : null;
 
                     let liveCalcNote = '';
-                    if (liveCalc && cfg) {
+                    if (liveCalc && timbangCfg) {
+                      liveCalcNote = `${formatBeratGram(liveCalc.qtyBatang)} × ${formatRupiah(item.hargaJual)}/kg = ${formatRupiah(liveCalc.totalPenjualan)}`;
+                    } else if (liveCalc && cfg) {
                       if (activeSatuan === 'batang') {
                         const parts: string[] = [];
                         if (liveCalc.fullBungkusCount > 0) {
@@ -963,7 +1257,7 @@ export function KasirView({
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                             <span className="font-mono font-medium text-slate-800 tabular-nums">
                               {formatRupiah(item.hargaJual)}
-                              {cfg ? '/bks' : ''}
+                              {timbangCfg ? '/kg' : cfg ? '/bks' : ''}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span>
@@ -988,7 +1282,11 @@ export function KasirView({
                                   <span>
                                     Sisa sedikit
                                     {item.batasAlert !== null
-                                      ? ` (≤ ${formatAngka(item.batasAlert)}${cfg ? ' bks' : ''})`
+                                      ? ` (≤ ${
+                                          timbangCfg
+                                            ? formatBeratGram(item.batasAlert)
+                                            : `${formatAngka(item.batasAlert)}${cfg ? ' bks' : ''}`
+                                        })`
                                       : ''}
                                   </span>
                                 </span>
@@ -996,7 +1294,22 @@ export function KasirView({
                             )}
                           </div>
 
-                          {cfg ? (
+                          {timbangCfg ? (
+                            <p className="mt-1 text-xs text-slate-500">
+                              Untung/kg:{' '}
+                              <span
+                                className={`font-mono font-medium tabular-nums ${
+                                  selisihUnit > 0
+                                    ? 'text-emerald-700'
+                                    : selisihUnit < 0
+                                      ? 'text-red-600'
+                                      : 'text-slate-600'
+                                }`}
+                              >
+                                {formatRupiah(selisihUnit)}
+                              </span>
+                            </p>
+                          ) : cfg ? (
                             <p className="mt-1 text-[11px] font-medium text-emerald-700">
                               Ecer: {formatEceranRateSummary(cfg)}
                             </p>
@@ -1031,10 +1344,73 @@ export function KasirView({
                               className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
                             >
                               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Pilih</span>
+                              <span>{timbangCfg ? 'Timbang' : 'Pilih'}</span>
                             </button>
                           ) : (
                             <div className="space-y-1.5">
+                              {timbangCfg && (
+                                <>
+                                  <div
+                                    role="group"
+                                    aria-label={`Pilih satuan timbang ${item.nama}`}
+                                    className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5"
+                                  >
+                                    {(
+                                      [
+                                        { value: 'kg', label: 'Kg' },
+                                        { value: 'ons', label: 'Ons' },
+                                        { value: 'gram', label: 'Gram' },
+                                      ] as Array<{ value: WeightSaleUnitType; label: string }>
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.value}
+                                        type="button"
+                                        disabled={isSubmitting}
+                                        onClick={() => handleChangeSatuan(item, opt.value)}
+                                        aria-pressed={activeSatuan === opt.value}
+                                        className={`min-h-[34px] rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
+                                          activeSatuan === opt.value
+                                            ? 'bg-white text-emerald-800 shadow-sm'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {(
+                                      [
+                                        { label: '250 g', qty: '250', unit: 'gram', gram: 250 },
+                                        { label: '500 g', qty: '500', unit: 'gram', gram: 500 },
+                                        { label: '1 kg', qty: '1', unit: 'kg', gram: 1000 },
+                                        { label: '2 kg', qty: '2', unit: 'kg', gram: 2000 },
+                                      ] as Array<{
+                                        label: string;
+                                        qty: string;
+                                        unit: WeightSaleUnitType;
+                                        gram: number;
+                                      }>
+                                    ).map((preset) => (
+                                      <button
+                                        key={preset.label}
+                                        type="button"
+                                        disabled={isSubmitting || preset.gram > item.stok}
+                                        onClick={() =>
+                                          handleSelectWeightPreset(
+                                            item,
+                                            preset.qty,
+                                            preset.unit
+                                          )
+                                        }
+                                        className="min-h-[26px] rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-40"
+                                      >
+                                        {preset.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </>
+                              )}
                               {cfg && (
                                 <div
                                   role="group"
@@ -1086,11 +1462,22 @@ export function KasirView({
                                 </button>
                                 <input
                                   type="text"
-                                  inputMode="numeric"
+                                  inputMode={
+                                    timbangCfg && activeSatuan !== 'gram'
+                                      ? 'decimal'
+                                      : 'numeric'
+                                  }
                                   disabled={isSubmitting}
                                   value={rawQty}
                                   onChange={(e) =>
                                     handleInputQuantity(item.id, e.target.value)
+                                  }
+                                  placeholder={
+                                    timbangCfg
+                                      ? activeSatuan === 'gram'
+                                        ? '250'
+                                        : '0,5'
+                                      : '1'
                                   }
                                   aria-label={`Jumlah terjual ${item.nama}`}
                                   aria-invalid={Boolean(errMsg)}
@@ -1182,11 +1569,13 @@ export function KasirView({
                             {entry.item.nama}
                           </p>
                           <p className="mt-0.5 font-mono text-slate-500 tabular-nums">
-                            {entry.item.eceranConfig
-                              ? entry.satuan === 'batang'
-                                ? `${entry.rawQty || '0'} btg${entry.calc.fullBungkusCount > 0 ? ' (harga bungkus)' : ''}`
-                                : `${entry.rawQty || '0'} bks × ${formatRupiah(entry.item.hargaJual)}`
-                              : `${entry.rawQty || '0'} × ${formatRupiah(entry.item.hargaJual)}`}
+                            {entry.item.timbangConfig
+                              ? `${formatAngkaDesimal(entry.parsedQty ?? 0, 3)} ${entry.satuan === 'gram' ? 'g' : entry.satuan} (${formatBeratGram(entry.calc.qtyBatang)}) × ${formatRupiah(entry.item.hargaJual)}/kg`
+                              : entry.item.eceranConfig
+                                ? entry.satuan === 'batang'
+                                  ? `${entry.rawQty || '0'} btg${entry.calc.fullBungkusCount > 0 ? ' (harga bungkus)' : ''}`
+                                  : `${entry.rawQty || '0'} bks × ${formatRupiah(entry.item.hargaJual)}`
+                                : `${entry.rawQty || '0'} × ${formatRupiah(entry.item.hargaJual)}`}
                           </p>
                         </div>
                         <div className="shrink-0 text-right">

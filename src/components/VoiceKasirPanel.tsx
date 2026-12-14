@@ -3,9 +3,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarangItem,
   SaleSatuanType,
+  WeightSaleUnitType,
   formatAngka,
+  formatBeratGram,
+  formatRupiah,
   formatStokRokokDisplay,
   getTotalBatang,
+  hitungPenjualanItem,
+  parseBeratDesimal,
+  toGramFromWeightUnit,
 } from '../types/inventory';
 
 export interface ApprovedVoiceEntry {
@@ -85,6 +91,30 @@ function parsePositiveInt(raw: string): number | null {
   if (!trimmed || !/^\d+$/.test(trimmed)) return null;
   const num = Number(trimmed);
   return Number.isInteger(num) && num >= 1 ? num : null;
+}
+
+function normalizeVoiceWeightUnit(raw: string): WeightSaleUnitType {
+  const lower = raw.trim().toLowerCase();
+  if (lower.includes('ons')) return 'ons';
+  if (lower === 'g' || lower.includes('gram') || lower === 'gr') return 'gram';
+  return 'kg';
+}
+
+function parseVoiceRowQty(
+  jumlahRaw: string,
+  matched: BarangItem | undefined,
+  satuan: string
+): number | null {
+  if (matched?.timbangConfig) {
+    const unit = normalizeVoiceWeightUnit(satuan);
+    if (unit === 'gram') {
+      return parsePositiveInt(jumlahRaw);
+    }
+    const val = parseBeratDesimal(jumlahRaw);
+    if (val === null || val <= 0) return null;
+    return Math.round(val * 1000) / 1000;
+  }
+  return parsePositiveInt(jumlahRaw);
 }
 
 export function VoiceKasirPanel({
@@ -183,6 +213,7 @@ export function VoiceKasirPanel({
             nama: item.nama,
             stok: item.eceranConfig ? getTotalBatang(item) : item.stok,
             keterangan: item.keterangan,
+            isTimbang: Boolean(item.timbangConfig),
           })),
         }),
       });
@@ -230,9 +261,23 @@ export function VoiceKasirPanel({
             const rawSatuan =
               typeof entry.satuan === 'string' && entry.satuan.trim()
                 ? entry.satuan.trim()
-                : 'bungkus';
+                : matchedItem?.timbangConfig
+                  ? 'kg'
+                  : 'bungkus';
             let normalizedSatuan = rawSatuan;
-            if (matchedItem?.eceranConfig) {
+            let parsedJumlah = 1;
+            const numRaw = Number(entry.jumlah);
+
+            if (matchedItem?.timbangConfig) {
+              const weightUnit = normalizeVoiceWeightUnit(rawSatuan);
+              normalizedSatuan = weightUnit;
+              if (Number.isFinite(numRaw) && numRaw > 0) {
+                parsedJumlah =
+                  weightUnit === 'gram'
+                    ? Math.max(1, Math.round(numRaw))
+                    : Math.round(numRaw * 1000) / 1000 || 1;
+              }
+            } else if (matchedItem?.eceranConfig) {
               const lower = rawSatuan.toLowerCase();
               if (lower.includes('batang') || lower.includes('btg')) {
                 normalizedSatuan = 'batang';
@@ -241,6 +286,11 @@ export function VoiceKasirPanel({
               } else {
                 normalizedSatuan = 'bungkus';
               }
+              parsedJumlah =
+                Number.isFinite(numRaw) && numRaw >= 1 ? Math.floor(numRaw) : 1;
+            } else {
+              parsedJumlah =
+                Number.isFinite(numRaw) && numRaw >= 1 ? Math.floor(numRaw) : 1;
             }
             return {
               localId: createLocalId(),
@@ -250,11 +300,7 @@ export function VoiceKasirPanel({
                   ? entry.namaTerdeteksi.trim()
                   : 'Barang tidak dikenal',
               status: 'Terjual',
-              jumlahRaw: String(
-                typeof entry.jumlah === 'number' && entry.jumlah >= 1
-                  ? Math.floor(entry.jumlah)
-                  : 1
-              ),
+              jumlahRaw: String(parsedJumlah),
               satuan: normalizedSatuan,
             };
           })
@@ -416,6 +462,14 @@ export function VoiceKasirPanel({
     setReviewRows((prev) =>
       prev.map((row) => {
         if (row.localId !== localId) return row;
+        if (matched?.timbangConfig) {
+          const lower = row.satuan.toLowerCase();
+          const nextSatuan: WeightSaleUnitType =
+            lower.includes('ons') || lower === 'g' || lower.includes('gram') || lower === 'kg' || lower.includes('kilo')
+              ? normalizeVoiceWeightUnit(row.satuan)
+              : 'kg';
+          return { ...row, barangId, satuan: nextSatuan };
+        }
         if (matched?.eceranConfig) {
           const lower = row.satuan.toLowerCase();
           const nextSatuan: SaleSatuanType =
@@ -468,33 +522,44 @@ export function VoiceKasirPanel({
   const rowValidations = useMemo(() => {
     const requestedPerBarang = new Map<string, number>();
     const requestedBatangPerBarang = new Map<string, number>();
+    const requestedGramPerBarang = new Map<string, number>();
+
     for (const row of reviewRows) {
-      const qty = parsePositiveInt(row.jumlahRaw);
       const matched = row.barangId ? itemMap.get(row.barangId) : undefined;
+      const qty = parseVoiceRowQty(row.jumlahRaw, matched, row.satuan);
       if (matched && qty !== null) {
-        requestedPerBarang.set(
-          row.barangId,
-          (requestedPerBarang.get(row.barangId) ?? 0) + qty
-        );
-        if (matched.eceranConfig) {
-          const rowSatuan: SaleSatuanType =
-            row.satuan.toLowerCase().includes('batang') ||
-            row.satuan.toLowerCase().includes('btg')
-              ? 'batang'
-              : 'bungkus';
-          const batang =
-            rowSatuan === 'batang' ? qty : qty * matched.eceranConfig.isiPerBungkus;
-          requestedBatangPerBarang.set(
+        if (matched.timbangConfig) {
+          const weightUnit = normalizeVoiceWeightUnit(row.satuan);
+          const gram = toGramFromWeightUnit(qty, weightUnit);
+          requestedGramPerBarang.set(
             row.barangId,
-            (requestedBatangPerBarang.get(row.barangId) ?? 0) + batang
+            (requestedGramPerBarang.get(row.barangId) ?? 0) + gram
           );
+        } else {
+          requestedPerBarang.set(
+            row.barangId,
+            (requestedPerBarang.get(row.barangId) ?? 0) + qty
+          );
+          if (matched.eceranConfig) {
+            const rowSatuan: SaleSatuanType =
+              row.satuan.toLowerCase().includes('batang') ||
+              row.satuan.toLowerCase().includes('btg')
+                ? 'batang'
+                : 'bungkus';
+            const batang =
+              rowSatuan === 'batang' ? qty : qty * matched.eceranConfig.isiPerBungkus;
+            requestedBatangPerBarang.set(
+              row.barangId,
+              (requestedBatangPerBarang.get(row.barangId) ?? 0) + batang
+            );
+          }
         }
       }
     }
 
     return reviewRows.map((row) => {
       const matched = row.barangId ? itemMap.get(row.barangId) : undefined;
-      const qty = parsePositiveInt(row.jumlahRaw);
+      const qty = parseVoiceRowQty(row.jumlahRaw, matched, row.satuan);
 
       if (!matched) {
         return {
@@ -508,6 +573,33 @@ export function VoiceKasirPanel({
           valid: false,
           error: 'Stok barang ini sedang habis.',
         };
+      }
+      if (matched.timbangConfig) {
+        const weightUnit = normalizeVoiceWeightUnit(row.satuan);
+        if (qty === null || qty <= 0) {
+          return {
+            valid: false,
+            error:
+              weightUnit === 'gram'
+                ? 'Jumlah gram harus bilangan bulat minimal 1.'
+                : 'Masukkan berat timbangan lebih dari 0.',
+          };
+        }
+        const gramThisRow = toGramFromWeightUnit(qty, weightUnit);
+        if (gramThisRow < 1) {
+          return {
+            valid: false,
+            error: 'Berat minimal 1 gram.',
+          };
+        }
+        const totalGramReq = requestedGramPerBarang.get(matched.id) ?? gramThisRow;
+        if (totalGramReq > matched.stok) {
+          return {
+            valid: false,
+            error: `Total (${formatBeratGram(totalGramReq)}) melebihi stok (${formatBeratGram(matched.stok)}).`,
+          };
+        }
+        return { valid: true, error: null };
       }
       if (qty === null) {
         return {
@@ -564,21 +656,27 @@ export function VoiceKasirPanel({
       { barangId: string; jumlah: number; satuan?: SaleSatuanType }
     >();
     for (const row of reviewRows) {
-      const qty = parsePositiveInt(row.jumlahRaw);
+      const matched = row.barangId ? itemMap.get(row.barangId) : undefined;
+      const qty = parseVoiceRowQty(row.jumlahRaw, matched, row.satuan);
       if (!row.barangId || qty === null) continue;
-      const matched = itemMap.get(row.barangId);
-      const isEceran = Boolean(matched?.eceranConfig);
-      const satuan: SaleSatuanType | undefined = isEceran
-        ? row.satuan.toLowerCase().includes('batang') ||
+      let satuan: SaleSatuanType | undefined;
+      if (matched?.timbangConfig) {
+        satuan = normalizeVoiceWeightUnit(row.satuan);
+      } else if (matched?.eceranConfig) {
+        satuan =
+          row.satuan.toLowerCase().includes('batang') ||
           row.satuan.toLowerCase().includes('btg')
-          ? 'batang'
-          : 'bungkus'
-        : undefined;
+            ? 'batang'
+            : 'bungkus';
+      }
       const aggKey = `${row.barangId}::${satuan ?? 'default'}`;
       const existing = aggregated.get(aggKey);
+      const nextSum = (existing?.jumlah ?? 0) + qty;
       aggregated.set(aggKey, {
         barangId: row.barangId,
-        jumlah: (existing?.jumlah ?? 0) + qty,
+        jumlah: matched?.timbangConfig && satuan !== 'gram'
+          ? Math.round(nextSum * 1000) / 1000
+          : nextSum,
         ...(satuan ? { satuan } : {}),
       });
     }
@@ -609,6 +707,10 @@ export function VoiceKasirPanel({
               (misal:{' '}
               <span className="font-medium text-slate-700">
                 &ldquo;Sampurna mild 16 terjual 3 bungkus&rdquo;
+              </span>{' '}
+              atau{' '}
+              <span className="font-medium text-slate-700">
+                &ldquo;Lele hidup terjual 1,5 kg&rdquo;
               </span>
               ). Pengucapan nama barang tidak harus sama persis.
             </p>
@@ -743,11 +845,30 @@ export function VoiceKasirPanel({
                   {reviewRows.map((row, index) => {
                     const validation = rowValidations[index];
                     const matched = row.barangId ? itemMap.get(row.barangId) : undefined;
+                    const rowWeightSatuan = normalizeVoiceWeightUnit(row.satuan);
                     const rowSatuan: SaleSatuanType =
                       row.satuan.toLowerCase().includes('batang') ||
                       row.satuan.toLowerCase().includes('btg')
                         ? 'batang'
                         : 'bungkus';
+                    const parsedTimbangQty = matched?.timbangConfig
+                      ? parseVoiceRowQty(row.jumlahRaw, matched, rowWeightSatuan)
+                      : null;
+                    const timbangCalc =
+                      matched?.timbangConfig && parsedTimbangQty !== null && parsedTimbangQty > 0
+                        ? hitungPenjualanItem({
+                            hargaModal: matched.hargaModal,
+                            hargaJual: matched.hargaJual,
+                            qty: parsedTimbangQty,
+                            satuan: rowWeightSatuan,
+                            timbangConfig: matched.timbangConfig,
+                          })
+                        : null;
+                    const inputModeVal =
+                      matched?.timbangConfig && rowWeightSatuan !== 'gram'
+                        ? 'decimal'
+                        : 'numeric';
+
                     return (
                       <tr key={row.localId} className="align-top">
                         <td className="px-3.5 py-2.5">
@@ -805,7 +926,7 @@ export function VoiceKasirPanel({
                           <div className="mt-4 flex items-center gap-1.5">
                             <input
                               type="text"
-                              inputMode="numeric"
+                              inputMode={inputModeVal}
                               value={row.jumlahRaw}
                               onChange={(e) =>
                                 handleRowQtyChange(row.localId, e.target.value)
@@ -813,7 +934,23 @@ export function VoiceKasirPanel({
                               aria-label={`Jumlah terjual ${row.namaTerdeteksi}`}
                               className="h-9 w-20 rounded-lg border border-slate-200 bg-white px-2 text-center font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
                             />
-                            {matched?.eceranConfig ? (
+                            {matched?.timbangConfig ? (
+                              <select
+                                value={rowWeightSatuan}
+                                onChange={(e) =>
+                                  handleRowSatuanChange(
+                                    row.localId,
+                                    e.target.value as SaleSatuanType
+                                  )
+                                }
+                                aria-label={`Satuan timbang ${row.namaTerdeteksi}`}
+                                className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                              >
+                                <option value="kg">kg</option>
+                                <option value="ons">ons</option>
+                                <option value="gram">gram</option>
+                              </select>
+                            ) : matched?.eceranConfig ? (
                               <select
                                 value={rowSatuan}
                                 onChange={(e) =>
@@ -834,6 +971,11 @@ export function VoiceKasirPanel({
                               <span className="text-xs text-slate-500">{row.satuan}</span>
                             )}
                           </div>
+                          {timbangCalc && timbangCalc.qtyBatang > 0 && (
+                            <p className="mt-1 font-mono text-[11px] font-medium text-emerald-700 tabular-nums">
+                              {formatBeratGram(timbangCalc.qtyBatang)} · {formatRupiah(timbangCalc.totalPenjualan)}
+                            </p>
+                          )}
                         </td>
 
                         <td className="px-3.5 py-2.5 text-right">

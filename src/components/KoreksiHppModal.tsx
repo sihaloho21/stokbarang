@@ -12,12 +12,17 @@ import {
   KoreksiHppMode,
   SLOP_MULTIPLIER,
   SatuanBelanja,
+  TIMBANG_GRAM_PER_KG,
+  WeightSaleUnitType,
   formatAngka,
+  formatBeratGram,
   formatRupiah,
   formatStokRokokDisplay,
   formatTanggalJam,
   getEffectiveStokBungkus,
   hitungWac,
+  parseBeratDesimal,
+  toGramFromWeightUnit,
 } from '../types/inventory';
 
 interface KoreksiHppModalProps {
@@ -68,10 +73,12 @@ export function KoreksiHppModal({
   const [hargaBaruRaw, setHargaBaruRaw] = useState('');
   const [qtyRaw, setQtyRaw] = useState('');
   const [satuan, setSatuan] = useState<SatuanBelanja>('bungkus');
+  const [weightUnit, setWeightUnit] = useState<WeightSaleUnitType>('kg');
   const [alasan, setAlasan] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const itemId = item?.id ?? null;
+  const isTimbang = Boolean(item?.timbangConfig);
 
   useEffect(() => {
     if (!itemId) return;
@@ -80,6 +87,7 @@ export function KoreksiHppModal({
     setHargaBaruRaw('');
     setQtyRaw('');
     setSatuan('bungkus');
+    setWeightUnit('kg');
     setAlasan('');
     setErrorMessage(null);
   }, [itemId]);
@@ -111,45 +119,57 @@ export function KoreksiHppModal({
       hargaBaru <= BARANG_HARGA_MAX;
 
     const parsedQty = parsePositiveInt(qtyRaw);
+    const parsedBerat = parseBeratDesimal(qtyRaw);
+    const validBeratGram =
+      isTimbang &&
+      parsedBerat !== null &&
+      parsedBerat > 0 &&
+      (weightUnit !== 'gram' || Number.isInteger(parsedBerat))
+        ? toGramFromWeightUnit(parsedBerat, weightUnit)
+        : 0;
 
     if (mode === 'tambah_stok') {
-      const multiplier = satuan === 'slop' ? SLOP_MULTIPLIER : 1;
-      const validQtyBungkus =
-        parsedQty !== null && Number.isInteger(parsedQty) && parsedQty >= 1
-          ? parsedQty * multiplier
+      const validQty = isTimbang
+        ? validBeratGram
+        : parsedQty !== null && Number.isInteger(parsedQty) && parsedQty >= 1
+          ? parsedQty * (satuan === 'slop' ? SLOP_MULTIPLIER : 1)
           : 0;
 
-      if (!isHargaValid || validQtyBungkus < 1) {
+      if (!isHargaValid || validQty < 1) {
         return {
           ready: false,
           hppBaru: item.hargaModal,
           stokSesudah: item.stok,
           qtyUnit: 0,
-          formula:
-            'Isi jumlah barang masuk dan harga modal terbaru untuk melihat kalkulasi rata-rata (WAC).',
+          formula: isTimbang
+            ? 'Isi berat masuk dan harga modal per kg terbaru untuk menghitung rata-rata (WAC).'
+            : 'Isi jumlah barang masuk dan harga modal terbaru untuk melihat kalkulasi rata-rata (WAC).',
         };
       }
 
       const effectiveStok = getEffectiveStokBungkus(item);
+      const qtyBaruForWac = isTimbang ? validQty / TIMBANG_GRAM_PER_KG : validQty;
       const hppBaru = hitungWac({
         stokLama: effectiveStok,
         hppLama: item.hargaModal,
-        qtyBaru: validQtyBungkus,
+        qtyBaru: qtyBaruForWac,
         hargaBeliBaru: hargaBaru,
       });
 
-      const stokSesudah = item.stok + validQtyBungkus;
-      const stokSesudahEfektif = effectiveStok + validQtyBungkus;
+      const stokSesudah = item.stok + validQty;
+      const stokSesudahEfektif = effectiveStok + qtyBaruForWac;
       const formula =
         effectiveStok > 0
-          ? `((${formatStokRokokDisplay(item)} × ${formatRupiah(item.hargaModal)}) + (${formatAngka(validQtyBungkus)} × ${formatRupiah(hargaBaru)})) / ${Number(stokSesudahEfektif.toFixed(2))}`
-          : `Stok lama 0 → HPP mengikuti harga beli baru (${formatRupiah(hargaBaru)})`;
+          ? isTimbang
+            ? `((${formatBeratGram(item.stok)} × ${formatRupiah(item.hargaModal)}/kg) + (${formatBeratGram(validQty)} × ${formatRupiah(hargaBaru)}/kg)) / ${formatBeratGram(stokSesudah)}`
+            : `((${formatStokRokokDisplay(item)} × ${formatRupiah(item.hargaModal)}) + (${formatAngka(validQty)} × ${formatRupiah(hargaBaru)})) / ${Number(stokSesudahEfektif.toFixed(2))}`
+          : `Stok lama 0 → HPP mengikuti harga beli baru (${formatRupiah(hargaBaru)}${isTimbang ? '/kg' : ''})`;
 
       return {
         ready: true,
         hppBaru,
         stokSesudah,
-        qtyUnit: validQtyBungkus,
+        qtyUnit: validQty,
         formula,
       };
     }
@@ -177,11 +197,14 @@ export function KoreksiHppModal({
       };
     }
 
-    const validPorsi =
-      parsedQty !== null &&
-      Number.isInteger(parsedQty) &&
-      parsedQty >= 1 &&
-      parsedQty <= item.stok
+    const validPorsi = isTimbang
+      ? validBeratGram >= 1 && validBeratGram <= item.stok
+        ? validBeratGram
+        : 0
+      : parsedQty !== null &&
+          Number.isInteger(parsedQty) &&
+          parsedQty >= 1 &&
+          parsedQty <= item.stok
         ? parsedQty
         : 0;
 
@@ -191,18 +214,22 @@ export function KoreksiHppModal({
         hppBaru: item.hargaModal,
         stokSesudah: item.stok,
         qtyUnit: 0,
-        formula: `Isi porsi unit harga baru (1–${formatAngka(item.stok)}) dan harga modal baru.`,
+        formula: isTimbang
+          ? `Isi porsi berat harga baru (1 g – ${formatBeratGram(item.stok)}) dan harga modal per kg baru.`
+          : `Isi porsi unit harga baru (1–${formatAngka(item.stok)}) dan harga modal baru.`,
       };
     }
 
     const porsiLama = item.stok - validPorsi;
     const hppBaru = hitungWac({
-      stokLama: porsiLama,
+      stokLama: isTimbang ? porsiLama / TIMBANG_GRAM_PER_KG : porsiLama,
       hppLama: item.hargaModal,
-      qtyBaru: validPorsi,
+      qtyBaru: isTimbang ? validPorsi / TIMBANG_GRAM_PER_KG : validPorsi,
       hargaBeliBaru: hargaBaru,
     });
-    const formula = `((${formatAngka(porsiLama)} × ${formatRupiah(item.hargaModal)}) + (${formatAngka(validPorsi)} × ${formatRupiah(hargaBaru)})) / ${formatAngka(item.stok)}`;
+    const formula = isTimbang
+      ? `((${formatBeratGram(porsiLama)} × ${formatRupiah(item.hargaModal)}/kg) + (${formatBeratGram(validPorsi)} × ${formatRupiah(hargaBaru)}/kg)) / ${formatBeratGram(item.stok)}`
+      : `((${formatAngka(porsiLama)} × ${formatRupiah(item.hargaModal)}) + (${formatAngka(validPorsi)} × ${formatRupiah(hargaBaru)})) / ${formatAngka(item.stok)}`;
 
     return {
       ready: true,
@@ -211,7 +238,7 @@ export function KoreksiHppModal({
       qtyUnit: validPorsi,
       formula,
     };
-  }, [item, mode, hargaBaruRaw, qtyRaw, satuan]);
+  }, [item, isTimbang, mode, hargaBaruRaw, qtyRaw, satuan, weightUnit]);
 
   if (!item) return null;
 
@@ -232,13 +259,31 @@ export function KoreksiHppModal({
 
     let qtyUnit = 0;
     if (mode === 'tambah_stok') {
-      const parsedQty = parsePositiveInt(qtyRaw);
-      const multiplier = satuan === 'slop' ? SLOP_MULTIPLIER : 1;
-      if (parsedQty === null || !Number.isInteger(parsedQty) || parsedQty < 1) {
-        setErrorMessage('Jumlah barang masuk minimal 1.');
-        return;
+      if (isTimbang) {
+        const parsedBerat = parseBeratDesimal(qtyRaw);
+        if (parsedBerat === null || parsedBerat <= 0) {
+          setErrorMessage('Berat barang masuk wajib diisi dan lebih dari 0.');
+          return;
+        }
+        if (weightUnit === 'gram' && !Number.isInteger(parsedBerat)) {
+          setErrorMessage('Untuk satuan gram, gunakan bilangan bulat.');
+          return;
+        }
+        const gram = toGramFromWeightUnit(parsedBerat, weightUnit);
+        if (gram < 1) {
+          setErrorMessage('Berat barang masuk minimal 1 gram.');
+          return;
+        }
+        qtyUnit = gram;
+      } else {
+        const parsedQty = parsePositiveInt(qtyRaw);
+        const multiplier = satuan === 'slop' ? SLOP_MULTIPLIER : 1;
+        if (parsedQty === null || !Number.isInteger(parsedQty) || parsedQty < 1) {
+          setErrorMessage('Jumlah barang masuk minimal 1.');
+          return;
+        }
+        qtyUnit = parsedQty * multiplier;
       }
-      qtyUnit = parsedQty * multiplier;
       if (item.stok + qtyUnit > BARANG_STOK_MAX) {
         setErrorMessage('Total stok setelah ditambah melebihi batas maksimal.');
         return;
@@ -248,17 +293,37 @@ export function KoreksiHppModal({
         setErrorMessage('Stok saat ini kosong. Gunakan mode Tambah Stok Baru atau Rata-rata Seimbang.');
         return;
       }
-      const parsedQty = parsePositiveInt(qtyRaw);
-      if (
-        parsedQty === null ||
-        !Number.isInteger(parsedQty) ||
-        parsedQty < 1 ||
-        parsedQty > item.stok
-      ) {
-        setErrorMessage(`Porsi stok harga baru harus antara 1 sampai ${formatAngka(item.stok)}.`);
-        return;
+      if (isTimbang) {
+        const parsedBerat = parseBeratDesimal(qtyRaw);
+        if (parsedBerat === null || parsedBerat <= 0) {
+          setErrorMessage('Porsi berat harga baru wajib diisi.');
+          return;
+        }
+        if (weightUnit === 'gram' && !Number.isInteger(parsedBerat)) {
+          setErrorMessage('Untuk satuan gram, gunakan bilangan bulat.');
+          return;
+        }
+        const gram = toGramFromWeightUnit(parsedBerat, weightUnit);
+        if (gram < 1 || gram > item.stok) {
+          setErrorMessage(
+            `Porsi berat harga baru harus antara 1 g sampai ${formatBeratGram(item.stok)}.`
+          );
+          return;
+        }
+        qtyUnit = gram;
+      } else {
+        const parsedQty = parsePositiveInt(qtyRaw);
+        if (
+          parsedQty === null ||
+          !Number.isInteger(parsedQty) ||
+          parsedQty < 1 ||
+          parsedQty > item.stok
+        ) {
+          setErrorMessage(`Porsi stok harga baru harus antara 1 sampai ${formatAngka(item.stok)}.`);
+          return;
+        }
+        qtyUnit = parsedQty;
       }
-      qtyUnit = parsedQty;
     }
 
     const trimmedAlasan = alasan.trim();
@@ -331,12 +396,13 @@ export function KoreksiHppModal({
               </p>
               <p className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums">
                 {formatRupiah(item.hargaModal)}
+                {isTimbang ? '/kg' : ''}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
               <p className="text-[11px] font-medium text-slate-500">Stok Toko Saat Ini</p>
               <p className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums">
-                {item.eceranConfig
+                {isTimbang || item.eceranConfig
                   ? formatStokRokokDisplay(item)
                   : `${formatAngka(item.stok)} bungkus`}
               </p>
@@ -434,7 +500,8 @@ export function KoreksiHppModal({
                   >
                     <p className="text-xs font-semibold">Porsi Stok Saat Ini</p>
                     <p className="mt-0.5 text-[11px] text-slate-500">
-                      Bagi porsi dari {formatAngka(item.stok)} stok
+                      Bagi porsi dari{' '}
+                      {isTimbang ? formatBeratGram(item.stok) : `${formatAngka(item.stok)} stok`}
                     </p>
                   </button>
                 </div>
@@ -446,7 +513,10 @@ export function KoreksiHppModal({
                     htmlFor="wac-harga-baru"
                     className="mb-1.5 block text-xs font-medium text-slate-700"
                   >
-                    Harga Modal Baru per Bungkus (Rp) <span className="text-red-600">*</span>
+                    {isTimbang
+                      ? 'Harga Modal Baru per Kg (Rp)'
+                      : 'Harga Modal Baru per Bungkus (Rp)'}{' '}
+                    <span className="text-red-600">*</span>
                   </label>
                   <input
                     id="wac-harga-baru"
@@ -458,7 +528,7 @@ export function KoreksiHppModal({
                       setHargaBaruRaw(e.target.value);
                       setErrorMessage(null);
                     }}
-                    placeholder="Contoh: 22000"
+                    placeholder={isTimbang ? 'Contoh: 24000' : 'Contoh: 22000'}
                     className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none disabled:bg-slate-50"
                   />
                 </div>
@@ -469,32 +539,47 @@ export function KoreksiHppModal({
                       htmlFor="wac-qty-masuk"
                       className="mb-1.5 block text-xs font-medium text-slate-700"
                     >
-                      Jumlah Barang Masuk <span className="text-red-600">*</span>
+                      {isTimbang ? 'Berat Barang Masuk' : 'Jumlah Barang Masuk'}{' '}
+                      <span className="text-red-600">*</span>
                     </label>
                     <div className="flex gap-2">
                       <input
                         id="wac-qty-masuk"
                         type="text"
-                        inputMode="numeric"
+                        inputMode={isTimbang && weightUnit !== 'gram' ? 'decimal' : 'numeric'}
                         value={qtyRaw}
                         disabled={isSubmitting}
                         onChange={(e) => {
                           setQtyRaw(e.target.value);
                           setErrorMessage(null);
                         }}
-                        placeholder="0"
+                        placeholder={isTimbang && weightUnit !== 'gram' ? '0,0' : '0'}
                         className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none disabled:bg-slate-50"
                       />
-                      <select
-                        value={satuan}
-                        disabled={isSubmitting}
-                        onChange={(e) => setSatuan(e.target.value as SatuanBelanja)}
-                        aria-label="Satuan barang masuk"
-                        className="min-h-[40px] shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
-                      >
-                        <option value="bungkus">Bungkus (×1)</option>
-                        <option value="slop">Slop (10 bks)</option>
-                      </select>
+                      {isTimbang ? (
+                        <select
+                          value={weightUnit}
+                          disabled={isSubmitting}
+                          onChange={(e) => setWeightUnit(e.target.value as WeightSaleUnitType)}
+                          aria-label="Satuan berat masuk"
+                          className="min-h-[40px] shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                        >
+                          <option value="kg">kg</option>
+                          <option value="ons">ons</option>
+                          <option value="gram">gram</option>
+                        </select>
+                      ) : (
+                        <select
+                          value={satuan}
+                          disabled={isSubmitting}
+                          onChange={(e) => setSatuan(e.target.value as SatuanBelanja)}
+                          aria-label="Satuan barang masuk"
+                          className="min-h-[40px] shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                        >
+                          <option value="bungkus">Bungkus (×1)</option>
+                          <option value="slop">Slop (10 bks)</option>
+                        </select>
+                      )}
                     </div>
                   </div>
                 ) : mode === 'rata_rata_porsi' ? (
@@ -503,29 +588,52 @@ export function KoreksiHppModal({
                       htmlFor="wac-qty-porsi"
                       className="mb-1.5 block text-xs font-medium text-slate-700"
                     >
-                      Unit Berharga Baru (dari {formatAngka(item.stok)} stok){' '}
+                      {isTimbang
+                        ? `Porsi Berat Harga Baru (maks ${formatBeratGram(item.stok)})`
+                        : `Unit Berharga Baru (dari ${formatAngka(item.stok)} stok)`}{' '}
                       <span className="text-red-600">*</span>
                     </label>
-                    <input
-                      id="wac-qty-porsi"
-                      type="text"
-                      inputMode="numeric"
-                      value={qtyRaw}
-                      disabled={isSubmitting}
-                      onChange={(e) => {
-                        setQtyRaw(e.target.value);
-                        setErrorMessage(null);
-                      }}
-                      placeholder={`1 - ${formatAngka(item.stok)}`}
-                      className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none disabled:bg-slate-50"
-                    />
+                    <div className="flex gap-2">
+                      <input
+                        id="wac-qty-porsi"
+                        type="text"
+                        inputMode={isTimbang && weightUnit !== 'gram' ? 'decimal' : 'numeric'}
+                        value={qtyRaw}
+                        disabled={isSubmitting}
+                        onChange={(e) => {
+                          setQtyRaw(e.target.value);
+                          setErrorMessage(null);
+                        }}
+                        placeholder={
+                          isTimbang
+                            ? `maks ${formatBeratGram(item.stok)}`
+                            : `1 - ${formatAngka(item.stok)}`
+                        }
+                        className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none disabled:bg-slate-50"
+                      />
+                      {isTimbang && (
+                        <select
+                          value={weightUnit}
+                          disabled={isSubmitting}
+                          onChange={(e) => setWeightUnit(e.target.value as WeightSaleUnitType)}
+                          aria-label="Satuan porsi berat"
+                          className="min-h-[40px] shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+                        >
+                          <option value="kg">kg</option>
+                          <option value="ons">ons</option>
+                          <option value="gram">gram</option>
+                        </select>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="flex items-end">
                     <div className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
                       Stok toko tetap{' '}
                       <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                        {formatAngka(item.stok)} bungkus
+                        {isTimbang
+                          ? formatBeratGram(item.stok)
+                          : `${formatAngka(item.stok)} bungkus`}
                       </span>
                       , HPP dihitung rata-rata 50:50.
                     </div>
@@ -541,7 +649,9 @@ export function KoreksiHppModal({
                       Hasil Kalkulasi HPP Modal Rata-Rata (WAC)
                     </span>
                     <span className="font-mono text-lg font-bold text-emerald-700 tabular-nums">
-                      {preview.ready ? formatRupiah(preview.hppBaru) : '—'}
+                      {preview.ready
+                        ? `${formatRupiah(preview.hppBaru)}${isTimbang ? '/kg' : ''}`
+                        : '—'}
                     </span>
                   </div>
                   <p className="mt-1 font-mono text-[11px] text-emerald-800/80">
@@ -553,14 +663,18 @@ export function KoreksiHppModal({
                         HPP:{' '}
                         <span className="font-mono tabular-nums">
                           {formatRupiah(item.hargaModal)} →{' '}
-                          <strong>{formatRupiah(preview.hppBaru)}</strong>
+                          <strong>
+                            {formatRupiah(preview.hppBaru)}
+                            {isTimbang ? '/kg' : ''}
+                          </strong>
                         </span>
                       </span>
                       <span>
                         Stok:{' '}
                         <span className="font-mono tabular-nums">
-                          {formatAngka(item.stok)} →{' '}
-                          <strong>{formatAngka(preview.stokSesudah)}</strong> bungkus
+                          {isTimbang
+                            ? `${formatBeratGram(item.stok)} → ${formatBeratGram(preview.stokSesudah)}`
+                            : `${formatAngka(item.stok)} → ${formatAngka(preview.stokSesudah)} bungkus`}
                         </span>
                       </span>
                     </div>
@@ -649,6 +763,7 @@ export function KoreksiHppModal({
                         {formatRupiah(log.hppSebelumnya)} →{' '}
                         <strong className="text-emerald-700">
                           {formatRupiah(log.hppBaru)}
+                          {isTimbang ? '/kg' : ''}
                         </strong>
                       </span>
                     </span>
@@ -656,13 +771,19 @@ export function KoreksiHppModal({
                       Harga Beli Baru:{' '}
                       <span className="font-mono font-medium text-slate-800 tabular-nums">
                         {formatRupiah(log.hargaBeliBaru)}
+                        {isTimbang ? '/kg' : ''}
                       </span>
                     </span>
                     <span>
                       Stok:{' '}
                       <span className="font-mono text-slate-800 tabular-nums">
-                        {formatAngka(log.stokSebelumnya)} → {formatAngka(log.stokSesudah)}
-                        {log.qtyMasuk > 0 ? ` (+${formatAngka(log.qtyMasuk)})` : ''}
+                        {isTimbang
+                          ? `${formatBeratGram(log.stokSebelumnya)} → ${formatBeratGram(log.stokSesudah)}${
+                              log.qtyMasuk > 0 ? ` (+${formatBeratGram(log.qtyMasuk)})` : ''
+                            }`
+                          : `${formatAngka(log.stokSebelumnya)} → ${formatAngka(log.stokSesudah)}${
+                              log.qtyMasuk > 0 ? ` (+${formatAngka(log.qtyMasuk)})` : ''
+                            }`}
                       </span>
                     </span>
                   </div>

@@ -15,6 +15,7 @@ interface CatalogEntryInput {
   nama: string;
   stok: number;
   keterangan: string;
+  isTimbang: boolean;
 }
 
 interface ParsedVoiceItem {
@@ -88,7 +89,8 @@ function sanitizeCatalog(rawCatalog: unknown): CatalogEntryInput[] {
     const stok = Number.isFinite(stokRaw) && stokRaw >= 0 ? Math.floor(stokRaw) : 0;
     const keterangan =
       typeof record.keterangan === 'string' ? record.keterangan.trim().slice(0, 200) : '';
-    result.push({ id, nama, stok, keterangan });
+    const isTimbang = Boolean(record.isTimbang);
+    result.push({ id, nama, stok, keterangan, isTimbang });
   }
   return result;
 }
@@ -365,15 +367,40 @@ const NUMBER_WORD_MAP: Record<string, number> = {
   sekodi: 20,
 };
 
+function isWeightUnitWord(unit: string): boolean {
+  return unit === 'kg' || unit === 'ons' || unit === 'gram';
+}
+
 function parseIndonesianQuantity(rawQtyText: string): number | null {
   const cleaned = rawQtyText.trim().toLowerCase();
   if (!cleaned) return null;
 
-  const digitMatch = cleaned.match(/\d+/);
-  if (digitMatch) {
-    const val = Number(digitMatch[0]);
-    if (Number.isFinite(val) && val >= 1) return Math.floor(val);
+  const mixedHalfDigitMatch = cleaned.match(/(\d+)\s+setengah\b/);
+  if (mixedHalfDigitMatch) {
+    const base = Number(mixedHalfDigitMatch[1]);
+    if (Number.isFinite(base) && base >= 0) return base + 0.5;
   }
+
+  const mixedHalfWordMatch = cleaned.match(
+    /\b(satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh)\s+setengah\b/
+  );
+  if (mixedHalfWordMatch) {
+    const base = NUMBER_WORD_MAP[mixedHalfWordMatch[1]] ?? 0;
+    if (base >= 1) return base + 0.5;
+  }
+
+  const decimalMatch = cleaned.match(/\d+(?:[.,]\d+)?/);
+  if (decimalMatch) {
+    const normalized = decimalMatch[0].replace(',', '.');
+    const val = Number(normalized);
+    if (Number.isFinite(val) && val > 0) {
+      return Math.round(val * 1000) / 1000;
+    }
+  }
+
+  if (/\b(?:tiga\s+perempat|3\/4)\b/.test(cleaned)) return 0.75;
+  if (/\b(?:seperempat|1\/4)\b/.test(cleaned)) return 0.25;
+  if (/\b(?:setengah|stengah|stngh|1\/2)\b/.test(cleaned)) return 0.5;
 
   // Cek "dua puluh lima", "dua belas", dst.
   const belasMatch = cleaned.match(/\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan)\s+belas\b/);
@@ -397,7 +424,11 @@ function parseIndonesianQuantity(rawQtyText: string): number | null {
     }
   }
 
-  if (/^se(?:batang|btg|bungkus|bks|botol|btl|pcs|sachet|dus|pak|pack|kotak|buah|biji|unit)$/.test(cleaned)) {
+  if (
+    /^se(?:batang|btg|bungkus|bks|botol|btl|pcs|sachet|dus|pak|pack|kotak|buah|biji|unit|kg|kilo|kilogram|ons|gram|gr)$/.test(
+      cleaned
+    )
+  ) {
     return 1;
   }
 
@@ -405,7 +436,7 @@ function parseIndonesianQuantity(rawQtyText: string): number | null {
 }
 
 const KNOWN_UNITS_REGEX =
-  /\b(batang|btg|bungkus|bunkus|bks|pcs|piece|pieces|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|pres|buah|biji|kg|gram|ons|liter|unit)\b/i;
+  /\b(batang|btg|bungkus|bunkus|bks|pcs|piece|pieces|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|pres|buah|biji|kg|kilo|kilogram|gram|gr|ons|liter|unit)\b/i;
 
 const SALE_SEPARATOR_REGEX =
   /\b(?:terjual(?:nya)?|tarjool|terjwal|kejual|laku|keluar|terbeli|jual)\b/i;
@@ -418,6 +449,9 @@ function normalizeUnitWord(rawUnit: string | undefined): string {
   if (lower === 'btl') return 'botol';
   if (lower === 'saset') return 'sachet';
   if (lower === 'piece' || lower === 'pieces') return 'pcs';
+  if (lower === 'kg' || lower === 'kilo' || lower === 'kilogram') return 'kg';
+  if (lower === 'gr' || lower === 'gram') return 'gram';
+  if (lower === 'ons') return 'ons';
   return lower;
 }
 
@@ -437,7 +471,7 @@ function parseTranscriptFallback(
   // Pecah beberapa item jika admin menyebutkan lebih dari satu barang
   // Wajib diawali angka/kata jumlah atau awalan "se-" agar kata satuan dalam nama produk (mis. "Teh Botol") tidak ikut terpotong
   const unitBoundaryRegex =
-    /((?:\b(?:\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|belas|puluh|lusin|selusin|kodi|sekodi|one|two|three|four|five|six|seven|eight|nine|ten)\s+|\bse)(?:batang|btg|bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit)\b)[.,;]?\s*(?:\b(?:dan|sama|lalu|terus|kemudian)\b\s+)?/gi;
+    /((?:\b(?:\d+(?:[.,]\d+)?(?:\s+setengah)?|(?:satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh)\s+setengah|setengah|seperempat|tiga\s+perempat|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|belas|puluh|lusin|selusin|kodi|sekodi|one|two|three|four|five|six|seven|eight|nine|ten)\s+|\bse)(?:batang|btg|bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit|kg|kilo|kilogram|ons|gram|gr)\b)[.,;]?\s*(?:\b(?:dan|sama|lalu|terus|kemudian)\b\s+)?/gi;
 
   const chunks: string[] = [];
   let lastIndex = 0;
@@ -483,7 +517,7 @@ function parseTranscriptFallback(
     } else {
       // Coba format tanpa kata "terjual": "<nama barang> <angka/kata_angka> <satuan?>"
       const trailingQtyMatch = cleanSeg.match(
-        /^(.*?)\s+(\d+|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(batang|btg|bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit))?$/i
+        /^(.*?)\s+(\d+(?:[.,]\d+)?(?:\s+setengah)?|(?:satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh)\s+setengah|setengah|seperempat|tiga\s+perempat|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(batang|btg|bungkus|bunkus|bks|pcs|botol|btl|sachet|saset|dus|box|kotak|pak|pack|slop|buah|biji|unit|kg|kilo|kilogram|ons|gram|gr))?$/i
       );
       if (trailingQtyMatch) {
         spokenName = trailingQtyMatch[1].trim();
@@ -495,17 +529,25 @@ function parseTranscriptFallback(
 
     if (!spokenName) continue;
 
-    const parsedQty = parseIndonesianQuantity(qtyPart) ?? 1;
-    const unitMatch = qtyPart.match(KNOWN_UNITS_REGEX);
-    const satuan = normalizeUnitWord(unitMatch?.[1]);
-
     const matchedItem = findBestCatalogMatch(spokenName, catalog);
+    const parsedQtyRaw = parseIndonesianQuantity(qtyPart) ?? 1;
+    const unitMatch = qtyPart.match(KNOWN_UNITS_REGEX);
+    let satuan = normalizeUnitWord(unitMatch?.[1]);
+    if (matchedItem?.isTimbang && !isWeightUnitWord(satuan)) {
+      satuan = 'kg';
+    }
+    const jumlah =
+      isWeightUnitWord(satuan) || matchedItem?.isTimbang
+        ? parsedQtyRaw > 0
+          ? Math.round(parsedQtyRaw * 1000) / 1000
+          : 1
+        : Math.max(1, Math.floor(parsedQtyRaw));
 
     results.push({
       barangId: matchedItem ? matchedItem.id : '',
       namaTerdeteksi: spokenName,
       status: 'terjual',
-      jumlah: parsedQty,
+      jumlah,
       satuan,
     });
   }
@@ -574,7 +616,7 @@ async function startServer() {
                     },
                   },
                   {
-                    text: 'Transkripsikan rekaman suara kasir toko dalam Bahasa Indonesia ini secara akurat ke dalam teks Bahasa Indonesia. Pertahankan nama produk, merek, angka varian, kata terjual, jumlah, dan satuan seperti batang, bungkus, pcs, botol, atau dus.',
+                    text: 'Transkripsikan rekaman suara kasir toko dalam Bahasa Indonesia ini secara akurat ke dalam teks Bahasa Indonesia. Pertahankan nama produk (termasuk ikan segar seperti lele, nila, gurame, patin), merek, angka varian, angka desimal atau pecahan (misalnya 1,5 kg, setengah kilo, seperempat kilo, 5 ons, 250 gram), kata terjual, jumlah, dan satuan seperti batang, bungkus, pcs, botol, dus, kg, kilo, ons, atau gram.',
                   },
                 ],
               },
@@ -604,7 +646,9 @@ async function startServer() {
       const catalogListText = catalog
         .map(
           (item) =>
-            `- id: ${JSON.stringify(item.id)} | nama: ${JSON.stringify(item.nama)} | stok: ${item.stok}${
+            `- id: ${JSON.stringify(item.id)} | nama: ${JSON.stringify(item.nama)}${
+              item.isTimbang ? ' [TIMBANG]' : ''
+            } | stok: ${item.isTimbang ? `${item.stok}g` : item.stok}${
               item.keterangan ? ` | ket: ${JSON.stringify(item.keterangan)}` : ''
             }`
         )
@@ -623,12 +667,12 @@ async function startServer() {
         '',
         'Aturan:',
         '1. Ekstrak semua barang terjual (bisa 1 atau lebih barang).',
-        '2. Cocokkan nama barang secara fleksibel / fonetik Indonesia (contoh: "Sampurna mild 16" -> "Sampoerna Mild 16", "Indomi" -> "Indomie", "Gudang garem" -> "Gudang Garam").',
+        '2. Cocokkan nama barang secara fleksibel / fonetik Indonesia (contoh: "Sampurna mild 16" -> "Sampoerna Mild 16", "Indomi" -> "Indomie", "Ikan lele" -> "Lele Hidup").',
         '3. Isi "barangId" dengan "id" yang paling mendekati dari daftar barang. Jika benar-benar tidak ada yang mirip, isi "".',
         '4. Isi "namaTerdeteksi" dengan nama barang yang diucapkan admin.',
         '5. Isi "status" selalu dengan "terjual".',
-        '6. Isi "jumlah" sebagai bilangan bulat positif (ubah kata angka seperti "tiga" -> 3, "dua" -> 2, "satu" -> 1).',
-        '7. Isi "satuan" dengan satuan yang diucapkan (misal: "batang", "bungkus", "pcs", "botol", "sachet", "dus"), atau "bungkus" jika tidak disebut.',
+        '6. Isi "jumlah" sebagai angka positif: untuk produk non-timbangan gunakan bilangan bulat (misal "tiga" -> 3), sedangkan untuk produk timbangan/ikan mendukung angka desimal (misal "setengah kilo" -> 0.5, "1,5 kg" -> 1.5, "seperempat kilo" -> 0.25, "5 ons" -> 5, "250 gram" -> 250).',
+        '7. Isi "satuan" dengan satuan yang diucapkan (misal: "batang", "bungkus", "pcs", "botol", "sachet", "dus", "kg", "ons", "gram"). Untuk produk bertanda [TIMBANG] tanpa satuan jelas gunakan "kg"; untuk produk biasa gunakan "bungkus" jika tidak disebut.',
       ].join('\n');
 
       const responseSchema = {
@@ -642,7 +686,7 @@ async function startServer() {
                 barangId: { type: Type.STRING },
                 namaTerdeteksi: { type: Type.STRING },
                 status: { type: Type.STRING },
-                jumlah: { type: Type.INTEGER },
+                jumlah: { type: Type.NUMBER },
                 satuan: { type: Type.STRING },
               },
               required: ['barangId', 'namaTerdeteksi', 'status', 'jumlah', 'satuan'],
@@ -728,12 +772,25 @@ async function startServer() {
             if (fuzzyMatch) barangId = fuzzyMatch.id;
           }
 
-          const rawQty = Number(record.jumlah);
-          const jumlah =
-            Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
-          const satuan = normalizeUnitWord(
+          const matchedItem = barangId
+            ? catalog.find((c) => c.id === barangId)
+            : undefined;
+          let satuan = normalizeUnitWord(
             typeof record.satuan === 'string' ? record.satuan : undefined
           ).slice(0, 40);
+          if (matchedItem?.isTimbang && !isWeightUnitWord(satuan)) {
+            satuan = 'kg';
+          }
+
+          const rawQty = Number(record.jumlah);
+          const jumlah =
+            isWeightUnitWord(satuan) || matchedItem?.isTimbang
+              ? Number.isFinite(rawQty) && rawQty > 0
+                ? Math.round(rawQty * 1000) / 1000 || 1
+                : 1
+              : Number.isFinite(rawQty) && rawQty >= 1
+                ? Math.floor(rawQty)
+                : 1;
 
           finalItems.push({
             barangId,

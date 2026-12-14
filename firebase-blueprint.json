@@ -232,21 +232,21 @@
           "description": "Harga modal per bungkus saat daftar belanja dibuat."
         },
         "qty": {
-          "type": "integer",
-          "description": "Jumlah belanja dalam satuan yang dipilih."
+          "type": "number",
+          "description": "Jumlah belanja dalam satuan yang dipilih (bilangan bulat untuk bungkus/slop, desimal atau bulat untuk kg)."
         },
         "satuan": {
           "type": "string",
-          "description": "Satuan belanja barang (bungkus atau slop).",
-          "enum": ["bungkus", "slop"]
+          "description": "Satuan belanja barang (bungkus, slop, atau kg).",
+          "enum": ["bungkus", "slop", "kg"]
         },
         "totalBungkus": {
           "type": "integer",
-          "description": "Jumlah konversi dalam satuan bungkus (1 slop = 10 bungkus)."
+          "description": "Jumlah konversi satuan dasar (1 slop = 10 bungkus, atau 1 kg = 1.000 gram untuk produk timbangan)."
         },
         "subtotalModal": {
           "type": "number",
-          "description": "Total harga modal baris belanja (hargaModal * totalBungkus)."
+          "description": "Total harga modal baris belanja."
         },
         "createdAt": {
           "type": "string",
@@ -313,19 +313,19 @@
         },
         "hargaBeliBaru": {
           "type": "number",
-          "description": "Harga modal pembelian terbaru per bungkus."
+          "description": "Harga modal pembelian terbaru per unit atau per kg."
         },
         "stokSebelumnya": {
           "type": "integer",
-          "description": "Stok barang sebelum perubahan."
+          "description": "Stok barang sebelum perubahan (unit atau gram untuk timbangan)."
         },
         "qtyMasuk": {
           "type": "integer",
-          "description": "Jumlah barang masuk pada transaksi/koreksi ini."
+          "description": "Jumlah barang masuk pada transaksi/koreksi ini (unit atau gram)."
         },
         "stokSesudah": {
           "type": "integer",
-          "description": "Jumlah stok barang setelah perubahan."
+          "description": "Jumlah stok barang setelah perubahan (unit atau gram)."
         },
         "alasan": {
           "type": "string",
@@ -350,6 +350,79 @@
         "qtyMasuk",
         "stokSesudah",
         "alasan",
+        "createdAt"
+      ]
+    },
+    "SusutStok": {
+      "title": "SusutStok",
+      "description": "Catatan penyusutan stok atau ikan mati untuk produk berbasis timbangan beserta estimasi kerugian modal.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik toko.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barangId": {
+          "type": "string",
+          "description": "ID dokumen barang terkait.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "namaBarang": {
+          "type": "string",
+          "description": "Salinan nama produk saat penyusutan dicatat.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "beratGram": {
+          "type": "integer",
+          "description": "Berat ikan mati atau penyusutan dalam gram."
+        },
+        "hppPerKg": {
+          "type": "number",
+          "description": "Harga modal per kg saat penyusutan terjadi."
+        },
+        "estimasiKerugian": {
+          "type": "number",
+          "description": "Estimasi nilai kerugian modal dalam Rupiah."
+        },
+        "jenisSusut": {
+          "type": "string",
+          "description": "Kategori penyebab penyusutan.",
+          "enum": ["ikan_mati", "susut_timbang", "rusak"]
+        },
+        "alasan": {
+          "type": "string",
+          "description": "Catatan tambahan mengenai penyusutan.",
+          "maxLength": 300
+        },
+        "tanggal": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Tanggal pencatatan penyusutan dalam format ISO 8601.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencatatan dokumen di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "barangId",
+        "namaBarang",
+        "beratGram",
+        "hppPerKg",
+        "estimasiKerugian",
+        "jenisSusut",
+        "alasan",
+        "tanggal",
         "createdAt"
       ]
     }
@@ -384,6 +457,12 @@
         "$ref": "#/entities/JejakWac"
       },
       "description": "Koleksi jejak audit WAC / koreksi resmi HPP modal barang."
+    },
+    "/susutStok/{susutId}": {
+      "schema": {
+        "$ref": "#/entities/SusutStok"
+      },
+      "description": "Koleksi catatan ikan mati dan penyusutan berat stok untuk produk timbangan."
     }
   }
 }

@@ -42,6 +42,7 @@ import {
   createKaryawanInDb,
   createOperasionalKategoriInDb,
   createPenggajianInDb,
+  createSusutStokInDb,
   deleteBarangFromDb,
   deleteBiayaOperasionalInDb,
   deleteBonusKategoriInDb,
@@ -49,6 +50,7 @@ import {
   deleteKaryawanInDb,
   deleteOperasionalKategoriInDb,
   deletePenggajianInDb,
+  deleteSusutStokInDb,
   koreksiHppResmiInDb,
   recordSalesBatchInDb,
   removeDraftBelanjaItemInDb,
@@ -57,6 +59,7 @@ import {
   subscribeDraftBelanja,
   subscribeJejakWac,
   subscribePenjualan,
+  subscribeSusutStok,
   updateBarangBatasAlertInDb,
   updateBarangInDb,
   updateBiayaOperasionalInDb,
@@ -68,14 +71,17 @@ import {
   ActivePage,
   BarangItem,
   CreateDraftBelanjaItemPayload,
+  CreateSusutStokInput,
   DEFAULT_LOW_STOCK_THRESHOLD,
   DraftBelanja,
   DraftBelanjaItem,
   JejakWacItem,
   KoreksiHppMode,
   PenjualanItem,
+  SusutStokItem,
   collectAvailableTags,
   formatAngka,
+  formatBeratGram,
   formatRupiah,
   getTodayInputDateString,
   hitungPeringatanStok,
@@ -187,7 +193,16 @@ function formatWriteError(error: unknown): string {
     message.includes('Detail atau catatan biaya operasional') ||
     message.includes('Nama kategori biaya') ||
     message.includes('Batas stok minimal') ||
-    message.includes('Batas alert produk')
+    message.includes('Batas alert produk') ||
+    message.includes('Berat') ||
+    message.includes('Jenis penyusutan') ||
+    message.includes('Tanggal penyusutan') ||
+    message.includes('sistem timbangan') ||
+    message.includes('harus menggunakan satuan kg') ||
+    message.includes('tidak dapat menggunakan satuan kg') ||
+    message.includes('bukan produk timbangan') ||
+    message.includes('sudah dihapus') ||
+    message.includes('Total kuantitas pada daftar belanja')
   ) {
     return message;
   }
@@ -210,6 +225,7 @@ export default function App() {
   const [biayaOperasional, setBiayaOperasional] = useState<BiayaOperasionalItem[]>([]);
   const [operasionalKategori, setOperasionalKategori] = useState<OperasionalKategoriItem[]>([]);
   const [wacLogs, setWacLogs] = useState<JejakWacItem[]>([]);
+  const [susutLogs, setSusutLogs] = useState<SusutStokItem[]>([]);
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(DEFAULT_LOW_STOCK_THRESHOLD);
   const [lowStockConfigDocId, setLowStockConfigDocId] = useState<string | null>(null);
   const [barangStockAlertOnly, setBarangStockAlertOnly] = useState(false);
@@ -252,6 +268,7 @@ export default function App() {
         setBiayaOperasional([]);
         setOperasionalKategori([]);
         setWacLogs([]);
+        setSusutLogs([]);
         setLowStockThreshold(DEFAULT_LOW_STOCK_THRESHOLD);
         setLowStockConfigDocId(null);
         setBarangStockAlertOnly(false);
@@ -271,9 +288,10 @@ export default function App() {
     let salesLoaded = false;
     let draftsLoaded = false;
     let wacLoaded = false;
+    let susutLoaded = false;
 
     const markLoaded = () => {
-      if (isActive && barangLoaded && salesLoaded && draftsLoaded && wacLoaded) {
+      if (isActive && barangLoaded && salesLoaded && draftsLoaded && wacLoaded && susutLoaded) {
         setDataLoading(false);
       }
     };
@@ -351,12 +369,24 @@ export default function App() {
       handleSubError
     );
 
+    const unsubSusut = subscribeSusutStok(
+      user.uid,
+      (nextSusut) => {
+        if (!isActive) return;
+        setSusutLogs(nextSusut);
+        susutLoaded = true;
+        markLoaded();
+      },
+      handleSubError
+    );
+
     return () => {
       isActive = false;
       unsubBarang();
       unsubSales();
       unsubDrafts();
       unsubWac();
+      unsubSusut();
     };
   }, [authReady, user]);
 
@@ -482,15 +512,24 @@ export default function App() {
       );
 
       if (result.countJenis === 1 && result.singleNama) {
-        const unitLabel = result.singleSatuanLabel ?? 'unit';
+        const qtyDisplay =
+          result.totalGram > 0
+            ? result.singleSatuanLabel ?? formatBeratGram(result.totalGram)
+            : `${result.totalUnits} ${result.singleSatuanLabel ?? 'unit'}`;
         setFeedback({
           type: 'success',
-          message: `Penjualan ${result.singleNama} (${result.totalUnits} ${unitLabel}) dicatat.`,
+          message: `Penjualan ${result.singleNama} (${qtyDisplay}) dicatat.`,
         });
       } else {
+        const multiSummary =
+          result.totalUnits > 0 && result.totalGram > 0
+            ? `${result.totalUnits} unit + ${formatBeratGram(result.totalGram)}`
+            : result.totalGram > 0
+              ? formatBeratGram(result.totalGram)
+              : `${result.totalUnits} unit`;
         setFeedback({
           type: 'success',
-          message: `${result.countJenis} jenis barang terjual (${result.totalUnits} unit) berhasil dicatat.`,
+          message: `${result.countJenis} jenis barang terjual (${multiSummary}) berhasil dicatat.`,
         });
       }
       return true;
@@ -527,13 +566,28 @@ export default function App() {
     setIsSubmitting(true);
     try {
       const result = await createDraftBelanjaInDb(user.uid, catatan, entries);
+      let unitQty = 0;
+      let gramQty = 0;
+      for (const entry of entries) {
+        if (entry.satuan === 'kg') {
+          gramQty += Math.round(entry.qty * 1000);
+        } else {
+          unitQty += entry.qty * (entry.satuan === 'slop' ? 10 : 1);
+        }
+      }
+      const qtySummary =
+        unitQty > 0 && gramQty > 0
+          ? `${formatAngka(unitQty)} bungkus + ${formatBeratGram(gramQty)}`
+          : gramQty > 0
+            ? formatBeratGram(gramQty)
+            : `${formatAngka(result.totalBungkus)} bungkus`;
       const extraNewInfo =
         result.createdBarangCount > 0
           ? ` (${result.createdBarangCount} produk baru juga ditambahkan ke Data Barang)`
           : '';
       setFeedback({
         type: 'success',
-        message: `Draft daftar belanja (${result.itemCount} barang, ${result.totalBungkus} bungkus) berhasil disimpan${extraNewInfo}.`,
+        message: `Draft daftar belanja (${result.itemCount} barang, ${qtySummary}) berhasil disimpan${extraNewInfo}.`,
       });
       return true;
     } catch (error) {
@@ -597,9 +651,24 @@ export default function App() {
         catatan,
         draftItems
       );
+      let unitQty = 0;
+      let gramQty = 0;
+      for (const item of draftItems) {
+        if (item.satuan === 'kg') {
+          gramQty += Math.round(item.qty * 1000);
+        } else {
+          unitQty += item.qty * (item.satuan === 'slop' ? 10 : 1);
+        }
+      }
+      const qtySummary =
+        unitQty > 0 && gramQty > 0
+          ? `+${formatAngka(unitQty)} bungkus & +${formatBeratGram(gramQty)}`
+          : gramQty > 0
+            ? `+${formatBeratGram(gramQty)}`
+            : `+${formatAngka(result.totalBungkus)} bungkus`;
       setFeedback({
         type: 'success',
-        message: `Stok ${result.itemCount} barang (+${result.totalBungkus} bungkus) & HPP rata-rata (WAC) berhasil diperbarui.`,
+        message: `Stok ${result.itemCount} barang (${qtySummary}) & HPP rata-rata (WAC) berhasil diperbarui.`,
       });
       return true;
     } catch (error) {
@@ -924,17 +993,56 @@ export default function App() {
     if (!user) return false;
     try {
       await updateBarangBatasAlertInDb(barangId, batasAlert);
+      const isTimbang = Boolean(items.find((i) => i.id === barangId)?.timbangConfig);
       setFeedback({
         type: 'success',
         message:
           batasAlert === null
             ? 'Batas alert produk dikembalikan ke default toko.'
-            : `Batas alert produk diatur ke ${formatAngka(batasAlert)} unit.`,
+            : `Batas alert produk diatur ke ${
+                isTimbang ? formatBeratGram(batasAlert) : `${formatAngka(batasAlert)} unit`
+              }.`,
       });
       return true;
     } catch (error) {
       setFeedback({ type: 'error', message: formatWriteError(error) });
       return false;
+    }
+  }
+
+  async function handleCreateSusutStok(input: CreateSusutStokInput): Promise<void> {
+    if (!user) return;
+    setIsSubmitting(true);
+    try {
+      const result = await createSusutStokInDb(user.uid, input);
+      setFeedback({
+        type: 'success',
+        message: `Susut stok ${result.namaBarang} (${formatBeratGram(result.beratGram)}, rugi modal ${formatRupiah(result.estimasiKerugian)}) dicatat.`,
+      });
+    } catch (error) {
+      const msg = formatWriteError(error);
+      setFeedback({ type: 'error', message: msg });
+      throw new Error(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleDeleteSusutStok(susutId: string): Promise<void> {
+    if (!user) return;
+    setIsSubmitting(true);
+    try {
+      await deleteSusutStokInDb(susutId);
+      setFeedback({
+        type: 'success',
+        message: 'Catatan penyusutan dibatalkan dan berat stok dikembalikan.',
+      });
+    } catch (error) {
+      const msg = formatWriteError(error);
+      setFeedback({ type: 'error', message: msg });
+      throw new Error(msg);
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
@@ -1343,6 +1451,7 @@ export default function App() {
               items={items}
               drafts={drafts}
               wacLogs={wacLogs}
+              susutLogs={susutLogs}
               lowStockThreshold={lowStockThreshold}
               stockAlertOnly={barangStockAlertOnly}
               isUpdatingThreshold={isSubmitting}
@@ -1361,6 +1470,8 @@ export default function App() {
               onUpdateDraftBelanja={handleUpdateDraftBelanja}
               onApproveDraftBelanja={handleApproveDraftBelanja}
               onDeleteDraftBelanja={handleDeleteDraftBelanja}
+              onCreateSusut={handleCreateSusutStok}
+              onDeleteSusut={handleDeleteSusutStok}
             />
           ) : activePage === 'kasir' ? (
             <KasirView
@@ -1401,6 +1512,7 @@ export default function App() {
             <LaporanView
               items={items}
               sales={sales}
+              susutLogs={susutLogs}
               lowStockThreshold={lowStockThreshold}
               penggajian={penggajian}
               biayaOperasional={biayaOperasional}

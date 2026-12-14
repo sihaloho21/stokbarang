@@ -205,20 +205,68 @@ service cloud.firestore {
       (data.hargaModal is int || data.hargaModal is float) &&
       data.hargaModal >= 0 &&
       data.hargaModal <= 100000000000 &&
-      data.qty is int &&
-      data.qty >= 1 &&
-      data.qty <= 1000000 &&
-      data.satuan in ['bungkus', 'slop'] &&
+      (data.qty is int || data.qty is float) &&
+      data.satuan in ['bungkus', 'slop', 'kg'] &&
       data.totalBungkus is int &&
       (
-        (data.satuan == 'bungkus' && data.totalBungkus == data.qty) ||
-        (data.satuan == 'slop' && data.totalBungkus == data.qty * 10)
+        (data.satuan == 'bungkus' && data.qty is int && data.qty >= 1 && data.qty <= 1000000 && data.totalBungkus == data.qty) ||
+        (data.satuan == 'slop' && data.qty is int && data.qty >= 1 && data.qty <= 1000000 && data.totalBungkus == data.qty * 10) ||
+        (data.satuan == 'kg' && data.qty >= 0.001 && data.qty <= 100000 && data.totalBungkus >= 1 && data.totalBungkus <= 100000000 && data.totalBungkus >= (data.qty * 1000 - 1) && data.totalBungkus <= (data.qty * 1000 + 1))
       ) &&
       (data.subtotalModal is int || data.subtotalModal is float) &&
       data.subtotalModal >= 0 &&
       data.subtotalModal <= 10000000000000 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidSusutStok(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'barangId',
+        'namaBarang',
+        'beratGram',
+        'hppPerKg',
+        'estimasiKerugian',
+        'jenisSusut',
+        'alasan',
+        'tanggal',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'barangId',
+        'namaBarang',
+        'beratGram',
+        'hppPerKg',
+        'estimasiKerugian',
+        'jenisSusut',
+        'alasan',
+        'tanggal',
+        'createdAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.barangId) &&
+      data.namaBarang is string &&
+      data.namaBarang.size() >= 1 &&
+      data.namaBarang.size() <= 120 &&
+      data.beratGram is int &&
+      data.beratGram >= 1 &&
+      data.beratGram <= 100000000 &&
+      (data.hppPerKg is int || data.hppPerKg is float) &&
+      data.hppPerKg >= 0 &&
+      data.hppPerKg <= 100000000000 &&
+      (data.estimasiKerugian is int || data.estimasiKerugian is float) &&
+      data.estimasiKerugian >= 0 &&
+      data.estimasiKerugian <= 10000000000000 &&
+      data.jenisSusut in ['ikan_mati', 'susut_timbang', 'rusak'] &&
+      data.alasan is string &&
+      data.alasan.size() <= 300 &&
+      data.tanggal is string &&
+      data.tanggal.size() >= 10 &&
+      data.tanggal.size() <= 40 &&
+      data.createdAt is timestamp;
     }
 
     function isValidJejakWac(data) {
@@ -420,6 +468,20 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/barang/$(incoming().barangId)).data.ownerId == request.auth.uid;
       allow update: if false;
       allow delete: if false;
+    }
+
+    match /susutStok/{susutId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(susutId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isEmailVerified() &&
+        isValidId(susutId) &&
+        isValidSusutStok(incoming()) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/barang/$(incoming().barangId)) &&
+        get(/databases/$(database)/documents/barang/$(incoming().barangId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(susutId) && existing().ownerId == request.auth.uid;
     }
   }
 }
